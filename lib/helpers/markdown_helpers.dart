@@ -3,10 +3,50 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import '/classes/classes.dart';
 import '/services/services.dart';
 import '../constants.dart';
+
+final RegExp _fence = RegExp(r'^ {0,3}(```|~~~)');
+final RegExp _dashes = RegExp(r'^ {0,3}-+[ \t]*\r?$');
+final RegExp _numbered = RegExp(r'^ {0,3}\d{1,2}\. ');
+final RegExp _unspaced = RegExp(r'^( {0,3}\d{1,2}\.)(?=[A-Za-z*_\[])');
+final RegExp _listLine = RegExp(r'^(\s+\S|\s*([-*+]|\d{1,9}[.)])(\s|$))');
+
+/// What's typed, as it's meant rather than as Markdown has it. A line of
+/// dashes under some words made them a heading (or, while a bullet was being
+/// typed, hid them): it's a rule or a bullet of its own. A numbered list can
+/// follow words without a blank line, or a space after its number. More
+/// than one blank line leaves a bigger gap.
+String tidyMarkdown(String markdown) {
+  final List<String> out = [];
+  bool fenced = false;
+  int blank = 0; // blank lines just passed
+  for (String line in markdown.split('\n')) {
+    if (!fenced && line.trim().isEmpty) {
+      // Markdown makes one blank line of any number: each one after the first
+      // is a paragraph holding a space, so the gap that was typed shows
+      if (++blank > 1) out.addAll(['&nbsp;', '']);
+      if (blank == 1) out.add(line);
+      continue;
+    }
+    blank = 0;
+    if (_fence.hasMatch(line)) {
+      fenced = !fenced;
+    } else if (!fenced) {
+      line = line.replaceFirstMapped(_unspaced, (m) => '${m[1]} ');
+      if (out.isNotEmpty && out.last.trim().isNotEmpty) {
+        final bool inList = _listLine.hasMatch(out.last);
+        final bool dashes =
+            _dashes.hasMatch(line) && !(inList && line.trim() == '-');
+        if (dashes || (_numbered.hasMatch(line) && !inList)) out.add('');
+      }
+    }
+    out.add(line);
+  }
+  return out.join('\n');
+}
 
 /// shredMarkdown() returns a Map<String, dynamic>:
 /// {'title': String, 'subtitle': String, images: List<Map<String, dynamic>}
@@ -283,63 +323,24 @@ List<CompactDropdown> dropdownsTextStyle(
 
   /// Ensure the single instance of MarkdownStyle is updated
   onChanged(value, key) {
-    switch (key) {
-      case 'fontSize':
-        {
-          try {
-            textStyle = textStyle.copyWith(
-                fontSize: fontSizes.values
-                    .toList()[fontSizes.keys.toList().indexOf(value)]);
-          } catch (e) {
-            developer.log('error 1 : ${e.toString()}', name: 'error');
-          }
-          break;
-        }
-      case 'fontStyle':
-        {
-          try {
-            textStyle = textStyle.copyWith(
-                fontStyle: fontStyles.values
-                    .toList()[fontStyles.keys.toList().indexOf(value)]);
-          } catch (e) {
-            developer.log('error 2 : ${e.toString()}', name: 'error');
-          }
-          break;
-        }
-      case 'fontWeight':
-        {
-          try {
-            textStyle = textStyle.copyWith(
-                fontWeight: fontWeights.values
-                    .toList()[fontWeights.keys.toList().indexOf(value)]);
-          } catch (e) {
-            developer.log('error 3 : ${e.toString()}', name: 'error');
-          }
-          break;
-        }
-      case 'color':
-        {
-          try {
-            textStyle = textStyle.copyWith(
-                color: colour.values
-                    .toList()[colour.keys.toList().indexOf(value)]);
-          } catch (e) {
-            developer.log('error 1 : ${e.toString()}', name: 'error');
-          }
-          break;
-        }
-    }
+    textStyle = switch (key) {
+      'fontSize' => textStyle.copyWith(fontSize: fontSizes[value]),
+      'fontStyle' => textStyle.copyWith(fontStyle: fontStyles[value]),
+      'fontWeight' => textStyle.copyWith(fontWeight: fontWeights[value]),
+      'color' => textStyle.copyWith(color: colour[value]),
+      _ => textStyle,
+    };
     styleSheet.updateTag(
         tag: {'$styleKey': textStyle}); // <-- tag is Map<key TextStyle>
   }
 
+  // The style's names in the tables - the first of each for one that isn't
+  Map<String, dynamic> names = textStyle.toDataMap();
   return [
     CompactDropdown(
       heading: 'font size',
       styleKey: 'fontSize',
-      value: fontSizes.keys.toList()[fontSizes.values
-          .toList()
-          .indexOf(textStyle.fontSize ?? fontSizes.values.toList().first)],
+      value: names['fontSize'] ?? fontSizes.keys.first,
       items: fontSizes.keys.toList(),
       width: width,
       onChanged: onChanged,
@@ -347,9 +348,7 @@ List<CompactDropdown> dropdownsTextStyle(
     CompactDropdown(
       heading: 'font style',
       styleKey: 'fontStyle',
-      value: fontStyles.keys.toList()[fontStyles.values
-          .toList()
-          .indexOf(textStyle.fontStyle ?? fontStyles.values.toList().first)],
+      value: names['fontStyle'] ?? fontStyles.keys.first,
       items: fontStyles.keys.toList(),
       width: width,
       onChanged: onChanged,
@@ -357,9 +356,7 @@ List<CompactDropdown> dropdownsTextStyle(
     CompactDropdown(
       heading: 'font weight',
       styleKey: 'fontWeight',
-      value: fontWeights.keys.toList()[fontWeights.values
-          .toList()
-          .indexOf(textStyle.fontWeight ?? fontWeights.values.toList().first)],
+      value: names['fontWeight'] ?? fontWeights.keys.first,
       items: fontWeights.keys.toList(),
       width: width,
       onChanged: onChanged,
@@ -367,14 +364,31 @@ List<CompactDropdown> dropdownsTextStyle(
     CompactDropdown(
       heading: 'colour',
       styleKey: 'color',
-      value: colour.keys.toList()[colour.values
-          .toList()
-          .indexOf(textStyle.color ?? colour.values.toList().first)],
+      value: names['color'] ?? colour.keys.first,
       items: colour.keys.toList(),
       width: width,
       onChanged: onChanged,
     ),
   ];
+}
+
+/// The table headings' alignment, for the style editor
+CompactDropdown dropdownHeadAlign(MdStyleSheet styleSheet) {
+  const Map<String, TextAlign> sides = {
+    'left': TextAlign.start,
+    'centre': TextAlign.center,
+    'right': TextAlign.end,
+  };
+  return CompactDropdown(
+    heading: 'align',
+    styleKey: 'tableHeadAlign',
+    value: sides.keys.firstWhere(
+        (side) => sides[side] == styleSheet.markdownStyleSheet.tableHeadAlign,
+        orElse: () => 'left'),
+    items: sides.keys.toList(),
+    width: 80,
+    onChanged: (value, _) => styleSheet.setHeadAlign(sides[value]!),
+  );
 }
 
 MarkdownStyleSheet getBaseStyle() {
@@ -444,69 +458,42 @@ class MdStyleSheet {
   MarkdownStyleSheet markdownStyleSheet;
   MdStyleSheet({MarkdownStyleSheet? styleSheet})
       : markdownStyleSheet = styleSheet ?? getBaseStyle();
+
+  /// The base style with what was saved laid over it - a value that wasn't
+  /// saved (a colour not in the editor's list) stays as the base has it
   factory MdStyleSheet.fromJson({required json}) {
     MarkdownStyleSheet base = getBaseStyle();
-    json ??= {'x': 0};
-    base.copyWith(
-      p: json.containsKey('p') ? textStyleFromMap(json['p']) : base.p,
-      h1: json.containsKey('h1') ? textStyleFromMap(json['h1']) : base.h1,
-      h2: json.containsKey('h2') ? textStyleFromMap(json['h2']) : base.h2,
-      h3: json.containsKey('h3') ? textStyleFromMap(json['h3']) : base.h3,
-      h4: json.containsKey('h4') ? textStyleFromMap(json['h4']) : base.h4,
-      tableBody: json.containsKey('tableBody')
-          ? textStyleFromMap(json['tableBody'])
-          : base.tableBody,
-      tableHead: json.containsKey('tableHead')
-          ? textStyleFromMap(json['tableHead'])
-          : base.tableHead,
-      tableHeadAlign: json.containsKey('tableHeadAlign')
+    if (json is! Map) return MdStyleSheet(styleSheet: base);
+    return MdStyleSheet(
+        styleSheet: _over(base, {
+      for (var entry in json.entries)
+        if (entry.value is Map)
+          '${entry.key}':
+              textStyleFromMap(Map<String, dynamic>.from(entry.value))
+    }).copyWith(
+      tableHeadAlign: json['tableHeadAlign'] is String
           ? textAlignFromMap(json['tableHeadAlign'])
-          : base.tableHeadAlign,
-      blockquote: json.containsKey('blockquote')
-          ? textStyleFromMap(json['blockquote'])
-          : base.blockquote,
-      checkbox: json.containsKey('checkbox')
-          ? textStyleFromMap(json['checkbox'])
-          : base.checkbox,
-      listBullet: json.containsKey('listBullet')
-          ? textStyleFromMap(json['listBullet'])
-          : base.listBullet,
-      code:
-          json.containsKey('code') ? textStyleFromMap(json['code']) : base.code,
-    );
-    return MdStyleSheet(styleSheet: base);
+          : null,
+    ));
   }
 
-  MarkdownStyleSheet styleSheetFromJson({required Map<String, dynamic> json}) {
-    final base = MarkdownStyleSheet();
-    base.copyWith(
-      p: json.containsKey('p') ? textStyleFromMap(json['p']) : base.p,
-      h1: json.containsKey('h1') ? textStyleFromMap(json['h1']) : base.h1,
-      h2: json.containsKey('h2') ? textStyleFromMap(json['h2']) : base.h2,
-      h3: json.containsKey('h3') ? textStyleFromMap(json['h3']) : base.h3,
-      h4: json.containsKey('h4') ? textStyleFromMap(json['h4']) : base.h4,
-      tableBody: json.containsKey('tableBody')
-          ? textStyleFromMap(json['tableBody'])
-          : base.tableBody,
-      tableHead: json.containsKey('tableHead')
-          ? textStyleFromMap(json['tableHead'])
-          : base.tableHead,
-      tableHeadAlign: json.containsKey('tableHeadAlign')
-          ? textAlignFromMap(json['tableHeadAlign'])
-          : base.tableHeadAlign,
-      blockquote: json.containsKey('blockquote')
-          ? textStyleFromMap(json['blockquote'])
-          : base.blockquote,
-      checkbox: json.containsKey('checkbox')
-          ? textStyleFromMap(json['checkbox'])
-          : base.checkbox,
-      listBullet: json.containsKey('listBullet')
-          ? textStyleFromMap(json['listBullet'])
-          : base.listBullet,
-      code:
-          json.containsKey('code') ? textStyleFromMap(json['code']) : base.code,
+  static MarkdownStyleSheet _over(
+      MarkdownStyleSheet base, Map<String, TextStyle> styles) {
+    TextStyle? of(String key, TextStyle? was) =>
+        was?.merge(styles[key]) ?? styles[key];
+    return base.copyWith(
+      p: of('p', base.p),
+      h1: of('h1', base.h1),
+      h2: of('h2', base.h2),
+      h3: of('h3', base.h3),
+      h4: of('h4', base.h4),
+      tableBody: of('tableBody', base.tableBody),
+      tableHead: of('tableHead', base.tableHead),
+      blockquote: of('blockquote', base.blockquote),
+      checkbox: of('checkbox', base.checkbox),
+      listBullet: of('listBullet', base.listBullet),
+      code: of('code', base.code),
     );
-    return base;
   }
 
   Map<String, dynamic> toJson() {
@@ -543,12 +530,14 @@ class MdStyleSheet {
     };
   }
 
-  /// Update the StyleSheet elements from the editors. The tags can't be updated directly as the
-  /// fields are all final. Have to convert to json then update then convert back,
+  /// The table headings' side, from the editor
+  void setHeadAlign(TextAlign align) =>
+      markdownStyleSheet = markdownStyleSheet.copyWith(tableHeadAlign: align);
+
+  /// A style changed in the editor: {tag: its TextStyle}
   updateTag({required Map<String, dynamic> tag}) {
-    dynamic jsonStyle = toJson();
-    jsonStyle[tag.keys.first] = tag.values.first;
-    markdownStyleSheet = markdownStyleSheetFromJson(jsonStyle: jsonStyle);
+    markdownStyleSheet = _over(
+        markdownStyleSheet, {tag.keys.first: tag.values.first as TextStyle});
   }
 
   TextStyle getTextStyle({required String key}) {
@@ -615,44 +604,36 @@ MarkdownStyleSheet markdownStyleSheetFromJson(
 /// These next two functions are to allow the serialisation of TextStyle
 /// The extension adds the method toDataMap to TextStyle()
 /// colour, fontWeight, fontSizes and fontStyles are maps held in constants.dart
+/// A value that isn't in its table is left out, so the rest of the style is
+/// kept - one not in the table (the headings' ink, before it was added)
+/// threw, and Shop with no offers showed "Error getting the data"
 extension TextStyleSerialization on TextStyle {
   // Convert a single TextStyle to a simple JSON-friendly Map
   Map<String, dynamic> toDataMap() {
+    String? nameOf<T>(Map<String, T> table, T? value) {
+      for (MapEntry<String, T> entry in table.entries) {
+        if (entry.value == value) return entry.key;
+      }
+      return null;
+    }
+
     return {
-      'color': colour.keys.toList()[colour.values.toList().indexOf(color!)],
-      'fontSize':
-          fontSizes.keys.toList()[fontSizes.values.toList().indexOf(fontSize!)],
-      'fontWeight': fontWeights.keys
-          .toList()[fontWeights.values.toList().indexOf(fontWeight!)],
-      'fontStyle': fontStyles.keys
-          .toList()[fontStyles.values.toList().indexOf(fontStyle!)],
-    };
+      'color': nameOf(colour, color),
+      'fontSize': nameOf(fontSizes, fontSize),
+      'fontWeight': nameOf(fontWeights, fontWeight),
+      'fontStyle': nameOf(fontStyles, fontStyle),
+    }..removeWhere((key, value) => value == null);
   }
 }
 
 /// The textStyleFromMap() creates the TextStyle from the map created
 /// by the TextStyle() extension toDataMap()
-TextStyle textStyleFromMap(Map<String, dynamic> data) {
-  TextStyle textStyle = TextStyle();
-  try {
-    textStyle = TextStyle(
-      color:
-          colour.values.toList()[colour.keys.toList().indexOf(data['color'])],
-      fontSize: fontSizes.values.toList()[fontSizes.keys.toList().indexOf(
-            data['fontSize'],
-          )],
-      fontWeight: fontWeights.values.toList()[fontWeights.keys.toList().indexOf(
-            data['fontWeight'],
-          )],
-      fontStyle: fontStyles.values.toList()[fontStyles.keys.toList().indexOf(
-            data['fontStyle'],
-          )],
+TextStyle textStyleFromMap(Map<String, dynamic>? data) => TextStyle(
+      color: colour[data?['color']],
+      fontSize: fontSizes[data?['fontSize']],
+      fontWeight: fontWeights[data?['fontWeight']],
+      fontStyle: fontStyles[data?['fontStyle']],
     );
-  } catch (e) {
-    developer.log('Error with TextStyle: ${e.toString()}', name: 'error');
-  }
-  return textStyle;
-}
 
 TextAlign textAlignFromMap(String data) {
   if (data == 'end') return TextAlign.end;
@@ -662,55 +643,46 @@ TextAlign textAlignFromMap(String data) {
 
 List<IconButton> getActionsButtons({
   bool code = true,
-  List<String>? buffer,
-  int bufferIndex = -1,
-  PopupMenuButton? overflow,
-  addPressed,
-  removePressed,
-  codePressed,
-  undoPressed,
-  redoPressed,
-  uploadPressed,
+  required UndoHistoryController history,
+  String uploadHint = 'Save',
+  VoidCallback? addPressed,
+  VoidCallback? removePressed,
+  VoidCallback? uploadPressed,
 }) {
-  buffer ??= [];
+  // grey when there's nothing to undo or redo
+  Widget arrow(IconData icon, bool Function(UndoHistoryValue) can) =>
+      ValueListenableBuilder<UndoHistoryValue>(
+        valueListenable: history,
+        builder: (context, value, _) =>
+            Icon(icon, color: can(value) ? null : Colors.grey),
+      );
   return [
-    if (code == true) ...[
+    if (code) ...[
       IconButton(
+        tooltip: 'New',
         onPressed: addPressed,
-        icon: Icon(
-          Icons.note_add_outlined,
-        ),
+        icon: const Icon(Icons.note_add_outlined),
       ),
       IconButton(
+        tooltip: 'Delete',
         onPressed: removePressed,
-        icon: Icon(
-          Icons.delete_outlined,
-        ),
+        icon: const Icon(Icons.delete_outlined),
       ),
       IconButton(
+        tooltip: uploadHint,
         onPressed: uploadPressed,
-        icon: Icon(
-          Icons.upload,
-        ),
+        icon: const Icon(Icons.upload),
       ),
       IconButton(
-        icon: Icon(
-          Icons.undo_outlined,
-          color: buffer.isEmpty || bufferIndex == buffer.length - 1
-              ? Colors.grey
-              : Colors.white,
-        ),
-        onPressed: undoPressed,
+        tooltip: 'Undo',
+        onPressed: history.undo,
+        icon: arrow(Icons.undo_outlined, (value) => value.canUndo),
       ),
       IconButton(
-        icon: Icon(
-          Icons.redo_outlined,
-          color:
-              buffer.isEmpty || bufferIndex <= 0 ? Colors.grey : Colors.white,
-        ),
-        onPressed: redoPressed,
+        tooltip: 'Redo',
+        onPressed: history.redo,
+        icon: arrow(Icons.redo_outlined, (value) => value.canRedo),
       ),
-      //  if (overflow != null) overflow
     ],
   ];
 }

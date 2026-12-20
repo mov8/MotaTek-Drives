@@ -9,7 +9,7 @@ import '/classes/classes.dart';
 import '/constants.dart';
 import '/models/models.dart';
 import '/services/services.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 
 // choose: the start or finish is a name in several places - which?
 enum PlannerStatus { idle, working, choose, done, refused, failed }
@@ -45,10 +45,26 @@ class PlannerService extends ChangeNotifier {
       describeAllowance == null ||
       (describeAllowance!['used'] ?? 0) < (describeAllowance!['limit'] ?? 1);
 
-  /// Saving a trip: Save trip opens the TripDetailsPanel to name and
-  /// describe it, and leaves here what saves it - the panel's Save trip
-  /// calls it. Null when the panel was opened just to edit the details.
+  /// Saving a trip that lacks a name, summary or details: Save trip opens its
+  /// heading for them, and leaves here what saves it - where the drawer
+  /// covers the chip, the heading's own Save trip calls it. Null otherwise.
   VoidCallback? saving;
+
+  /// Why Save trip couldn't save, for the heading to say ('' none)
+  String saveProblem = '';
+
+  static const String detailsNeeded =
+      'A trip needs a name, a summary and details.';
+
+  void refuseSave() {
+    saveProblem = detailsNeeded;
+    notifyListeners();
+  }
+
+  void clearRefusal() {
+    saveProblem = '';
+    notifyListeners();
+  }
 
   /// Not logged in, or the server no longer accepts their login
   bool get needsLogin => Setup().jwt.isEmpty || _loginRefused;
@@ -82,6 +98,369 @@ class PlannerService extends ChangeNotifier {
       Map<String, dynamic>.from(result?['trip'] ?? {});
   List get candidates => result?['candidates']?['places'] ?? [];
 
+  // ---- the start and finish chosen beside the request ------------------------
+  // null: not chosen - a place named in the request is used, or else it
+  // starts where the user is and comes back. Otherwise a town (getTowns),
+  // {'here': true} or, for the finish, {'loop': true}.
+  Map<String, dynamic>? startPlace;
+  Map<String, dynamic>? finishPlace;
+
+  void chooseStart(Map<String, dynamic> place) {
+    startPlace = place;
+    notifyListeners();
+  }
+
+  void chooseFinish(Map<String, dynamic> place) {
+    finishPlace = place;
+    notifyListeners();
+  }
+
+  /// A start or finish of the trip planned, changed - Plan again uses it.
+  /// A finish of null is back to the start.
+  void changePlace(String key, Map<String, dynamic>? place) {
+    if (key == 'finish') {
+      fields ??= {};
+      fields!['round_trip'] = place == null;
+    }
+    changeField(key, place);
+  }
+
+  /// What the API takes for a place chosen: a town's id, or where they are
+  static dynamic placeToSend(dynamic given) {
+    if (given is! Map) return given; // a name, as the request has it
+    if (given['here'] == true) return {'here': true};
+    if (given['loop'] == true) return {'loop': true};
+    return given['id'] == null ? null : {'id': given['id']};
+  }
+
+  // ---- how long a round trip is to be -----------------------------------------
+  // Typed as hours or miles - one or the other. Until it's typed, the usual
+  // hours are only used if the request doesn't say.
+
+  static const String usualHours = '3';
+
+  /// The boxes beside the request
+  String hours = usualHours, miles = '';
+  bool lengthTyped = false;
+
+  /// The boxes beside the plan's other fields, once it's planned
+  String plannedHours = '', plannedMiles = '';
+
+  /// Whether what's chosen beside the request comes back to where it starts.
+  /// (The request may say otherwise - then the server ignores the length.)
+  bool get roundTripAhead {
+    final Map? finish = finishPlace;
+    if (finish == null || finish['loop'] == true) return true;
+    final bool fromHere = startPlace == null || startPlace!['here'] == true;
+    if (finish['here'] == true) return fromHere;
+    return finish['id'] != null && finish['id'] == startPlace?['id'];
+  }
+
+  void typeHours(String text) {
+    hours = text;
+    miles = '';
+    lengthTyped = true;
+    notifyListeners();
+  }
+
+  void typeMiles(String text) {
+    miles = text;
+    // emptied again, it's back to the usual hours
+    hours = text.isEmpty ? usualHours : '';
+    lengthTyped = text.isNotEmpty;
+    notifyListeners();
+  }
+
+  void changeHours(String text) {
+    plannedHours = text;
+    plannedMiles = '';
+    final double? given = double.tryParse(text);
+    fields ??= {};
+    fields!['miles'] = null;
+    changeField(
+        'minutes', given == null || given <= 0 ? null : (given * 60).round());
+  }
+
+  void changeMiles(String text) {
+    plannedMiles = text;
+    plannedHours = '';
+    final double? given = double.tryParse(text);
+    fields ??= {};
+    fields!['minutes'] = null; // the server works it out from the miles
+    changeField('miles', given == null || given <= 0 ? null : given.round());
+  }
+
+  /// The length as the API takes it, for a new request
+  Map<String, dynamic> get lengthToSend {
+    if (!roundTripAhead) return {};
+    final double? distance = double.tryParse(miles);
+    final double? time = double.tryParse(hours);
+    final Map<String, dynamic>? length = distance != null && distance > 0
+        ? {'miles': distance}
+        : time != null && time > 0
+            ? {'minutes': (time * 60).round()}
+            : null;
+    if (length == null) return {}; // both empty - the server asks
+    return lengthTyped
+        ? {'length': length}
+        : {'usual_minutes': length['minutes']};
+  }
+
+  /// The boxes as the plan has it
+  void _showLength() {
+    final num? distance = fields?['miles'], minutes = fields?['minutes'];
+    plannedMiles = distance == null ? '' : '${distance.round()}';
+    plannedHours = distance != null || minutes == null
+        ? ''
+        : (minutes / 60).toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
+  // ---- another of the places to stop -----------------------------------------
+
+  bool changingStop = false;
+
+  /// What the user should know after changing a stop ('' nothing)
+  String stopNote = '';
+
+  /// Whether a stop has been changed - the time, distance and roads shown are
+  /// still the first route's
+  bool stopsChanged = false;
+
+  /// The title, summary and details for each set of stops there's been, so
+  /// going back to one brings its words back (and nothing is written twice)
+  final Map<String, List<String>> _wordings = {};
+
+  /// The words as Drives last wrote them - the user's own aren't replaced
+  List<String> _written = [];
+
+  /// The stop [choice] would take the place of: one of the same kind, the
+  /// nearest to it along the trip - or null, and it's an extra stop
+  Map? stopFor(Map choice) {
+    List same = [
+      for (Map stop in trip['stops'] ?? [])
+        if (stop['kind'] == choice['kind']) stop
+    ];
+    if (same.isEmpty) return null;
+    double apart(Map stop) =>
+        (((stop['along'] ?? 0) as num) - ((choice['along'] ?? 0) as num))
+            .abs()
+            .toDouble();
+    return same.reduce((a, b) => apart(a) <= apart(b) ? a : b);
+  }
+
+  String _stopsKey() =>
+      ([for (Map stop in trip['stops'] ?? []) '${stop['name']}']..sort())
+          .join('|');
+
+  List<String> _words() {
+    CurrentTripItem current = CurrentTripItem();
+    return [current.title, current.subTitle, current.body];
+  }
+
+  void _setWords(List<String> words) {
+    CurrentTripItem current = CurrentTripItem();
+    current.title = words[0];
+    current.subTitle = words[1];
+    current.body = words[2];
+  }
+
+  /// One of the other places to stop, chosen in its tile: it takes the stop's
+  /// place, the route is drawn again and the description follows
+  Future<void> stopAt(Map choice) async {
+    CurrentTripItem current = CurrentTripItem();
+    if (changingStop || result == null || !current.aiSuggestion) return;
+    changingStop = true;
+    stopNote = '';
+    notifyListeners();
+    try {
+      Map? old = stopFor(choice);
+      String before = _stopsKey();
+      bool moved = await current.changeStop(
+          from: old == null ? null : Point(old['lng'], old['lat']),
+          fromName: old?['name'] ?? '',
+          to: _stopPoint(choice));
+      if (!moved) {
+        stopNote = "Couldn't route to ${choice['name']} - try again.";
+        return;
+      }
+      _wordings[before] = _words();
+      _swap(old, choice);
+      stopsChanged = true;
+      await _showCandidates();
+      await _reword(old);
+    } finally {
+      changingStop = false;
+      notifyListeners();
+    }
+  }
+
+  /// A stop taken out of the trip, and made one of the other places to stop
+  /// - to put back if they change their mind. The route no longer goes
+  /// through it, and the description follows.
+  Future<void> removeStop(Map stop) async {
+    CurrentTripItem current = CurrentTripItem();
+    if (changingStop || result == null || !current.aiSuggestion) return;
+    changingStop = true;
+    stopNote = '';
+    notifyListeners();
+    try {
+      String before = _stopsKey();
+      bool done = await current.changeStop(
+          from: Point(stop['lng'], stop['lat']), fromName: stop['name'] ?? '');
+      if (!done) {
+        stopNote = "Couldn't take ${stop['name']} out - try again.";
+        return;
+      }
+      _wordings[before] = _words();
+      Map planned = result!['trip'];
+      planned['stops'] = [
+        for (var s in planned['stops'] ?? [])
+          if (s['id'] != stop['id']) s
+      ];
+      planned['choices'] = [stop, ...planned['choices'] ?? []];
+      planned['waypoints'] = [
+        for (var w in planned['waypoints'] ?? [])
+          if (w['id'] != stop['id']) w
+      ];
+      checksWithout(planned['checks'] ?? [], stop);
+      stopsChanged = true;
+      await _showCandidates();
+      await _reword(stop);
+    } finally {
+      changingStop = false;
+      notifyListeners();
+    }
+  }
+
+  /// [stop] taken out of what was ticked off. A list of places keeps the
+  /// others; what's left with nothing remembers the kind it's now without
+  @visibleForTesting
+  static void checksWithout(List checks, Map stop) {
+    final String name = '${stop['name']}';
+    for (var check in checks) {
+      final String got = '${check['got']}';
+      if (!got.contains(name)) continue;
+      final List<String> others = got.contains(', about ')
+          ? []
+          : [
+              for (String other in got.split(', '))
+                if (other != name) other
+            ];
+      if (others.isNotEmpty) {
+        check['got'] = others.join(', ');
+      } else {
+        check['got'] = 'none now - you took $name out';
+        check['ok'] = false;
+        check['without'] = stop['kind'];
+      }
+    }
+  }
+
+  // how a check for a stop starts - as the server words it (plan.py)
+  static const Map<String, String> _stopWords = {
+    'pub': 'A pub',
+    'cafe': 'A café',
+    'restaurant': 'A restaurant',
+    'picnic': 'A picnic spot',
+    'fuel': 'Fuel',
+    'toilets': 'Toilets',
+  };
+
+  /// [stop] added where there was none of its kind: whatever was waiting for
+  /// one is ticked off again
+  @visibleForTesting
+  static void checksWith(List checks, Map stop, dynamic minutes) {
+    for (var check in checks) {
+      final String wanted = '${check['wanted']}';
+      final String words = _stopWords[stop['kind']] ?? '';
+      final bool forStop = words.isNotEmpty && wanted.startsWith('$words ');
+      if (check['without'] != stop['kind'] &&
+          !(forStop && check['ok'] != true)) {
+        continue;
+      }
+      final num? along = stop['along'];
+      check['got'] = forStop && along != null && minutes is num
+          ? '${stop['name']}, about ${(along * minutes).round()} min in'
+          : '${stop['name']}';
+      check['ok'] = true;
+      check.remove('without');
+    }
+  }
+
+  /// The suggestion as it is now: [choice] a stop, [old] one of the others
+  void _swap(Map? old, Map choice) {
+    Map planned = result!['trip'];
+    planned['stops'] = [
+      for (var stop in planned['stops'] ?? [])
+        stop['id'] == old?['id'] && old != null ? choice : stop,
+      if (old == null) choice,
+    ];
+    planned['choices'] = [
+      for (var other in planned['choices'] ?? [])
+        if (other['id'] != choice['id']) other else if (old != null) old,
+    ];
+    if (old == null) {
+      checksWith(planned['checks'] ?? [], choice, planned['minutes']);
+      return;
+    }
+    planned['waypoints'] = [
+      for (var w in planned['waypoints'] ?? [])
+        w['id'] == old['id']
+            ? {
+                'id': choice['id'],
+                'name': choice['name'],
+                'lat': choice['lat'],
+                'lng': choice['lng']
+              }
+            : w
+    ];
+    for (var check in planned['checks'] ?? []) {
+      check['got'] =
+          '${check['got']}'.replaceAll('${old['name']}', '${choice['name']}');
+    }
+  }
+
+  /// The words for the stops as they are now: those already written for them,
+  /// or Write it for me's - unless the user has written their own
+  Future<void> _reword(Map? old) async {
+    CurrentTripItem current = CurrentTripItem();
+    List<String>? had = _wordings[_stopsKey()];
+    if (had != null) {
+      _setWords(had);
+      _written = had;
+      return;
+    }
+    if (!listEquals(_words(), _written)) {
+      stopNote = 'You have changed the description, so it has been left as '
+          'you wrote it - check it still suits the new stop.';
+      return;
+    }
+    notifyListeners(); // the route has changed - the words are on their way
+    var (fields, problem) = await describeTrip(current);
+    checkAllowance();
+    if (!current.aiSuggestion || result == null) return; // moved on
+    if (fields == null) {
+      stopNote = "The description hasn't been rewritten for the new stop - "
+          '${problem ?? 'change it yourself, or try again later.'}';
+      return;
+    }
+    String name = '${old?['name'] ?? ''}';
+    bool names(String words) => name.isNotEmpty && words.contains(name);
+    current.body = fields['description'] ?? current.body;
+    if (names(current.title)) current.title = fields['title'] ?? current.title;
+    if (names(current.subTitle)) {
+      current.subTitle = fields['summary'] ?? current.subTitle;
+    }
+    _written = _words();
+  }
+
+  /// A different trip for the same request, when this one isn't to their
+  /// liking - the server is told where this one stopped
+  Future<void> anotherRoute() => _start(changed: fields, unlike: [
+        for (var stop in trip['stops'] ?? [])
+          if (stop['name'] != null) '${stop['name']}'
+      ]);
+
   /// Plans a trip from what the user typed
   Future<void> plan(String text) async {
     request = text.trim();
@@ -101,43 +480,44 @@ class PlannerService extends ChangeNotifier {
   }
 
   // ---- route preferences -----------------------------------------------------
-  // The user's settings (Settings, and the Fab menu on the map) - sent with
-  // a new request, and shown as chips once it's planned. A chip changes the
-  // setting too, so the app routes the trip as the planner measured it.
+  // The user's settings (Settings, and Auto-route's menu) go with each
+  // request - what the request itself says wins. Once it's planned, the menu
+  // changes that route alone.
 
-  /// The settings as the API takes them
-  Map<String, bool> get preferences => {
+  /// What's avoided according to the settings, by the plan's field names
+  static Map<String, bool> get settingAvoids => {
         'avoid_motorways': Setup().avoidMotorways,
-        'avoid_main_roads': Setup().avoidAroads,
+        'quiet_roads': Setup().avoidAroads,
         'avoid_ferries': Setup().avoidFerries,
         'avoid_tolls': Setup().avoidTollRoads,
       };
 
-  /// A route preference's chip changed - field is one of the plan's fields
-  /// (avoid_motorways, quiet_roads, avoid_ferries, avoid_tolls)
-  void changeRoutePreference(String field, bool on) {
-    _setting(field, on);
-    changeField(field, on);
-  }
-
-  /// The settings as the plan has them - its request may have asked for more
-  void _settingsFrom(Map<String, dynamic> planned) {
-    for (String field in [
-      'avoid_motorways',
-      'quiet_roads',
-      'avoid_ferries',
-      'avoid_tolls'
-    ]) {
-      _setting(field, planned[field] == true);
+  /// What the router is to avoid: for Auto-route's suggestion, what it was
+  /// planned with (the request may differ from the settings), so the app
+  /// routes it as the planner measured it
+  Map<String, bool> get routeAvoids {
+    final dynamic planned = result?['understood'];
+    if (planned is! Map || !CurrentTripItem().aiSuggestion) {
+      return settingAvoids;
     }
+    return {
+      for (String field in settingAvoids.keys) field: planned[field] == true
+    };
   }
 
-  void _setting(String field, bool on) => switch (field) {
-        'avoid_motorways' => Setup().avoidMotorways = on,
-        'quiet_roads' => Setup().avoidAroads = on,
-        'avoid_ferries' => Setup().avoidFerries = on,
-        'avoid_tolls' => Setup().avoidTollRoads = on,
-        _ => null,
+  /// The settings as the API takes them
+  Map<String, dynamic> get preferences => {
+        'avoid_motorways': Setup().avoidMotorways,
+        'avoid_main_roads': Setup().avoidAroads,
+        'avoid_ferries': Setup().avoidFerries,
+        'avoid_tolls': Setup().avoidTollRoads,
+        'likes': {
+          'historic': Setup().likeHistoric,
+          'museums': Setup().likeMuseums,
+          'nature': Setup().likeNature,
+          'views': Setup().likeViews,
+          'churches': Setup().likeChurches,
+        },
       };
 
   /// Back to the request, e.g. to ask for something else
@@ -170,7 +550,8 @@ class PlannerService extends ChangeNotifier {
     }
   }
 
-  Future<void> _start({Map<String, dynamic>? changed}) async {
+  Future<void> _start(
+      {Map<String, dynamic>? changed, List<String> unlike = const []}) async {
     if (request.isEmpty) return;
     _poll?.cancel();
     status = PlannerStatus.working;
@@ -187,10 +568,17 @@ class PlannerService extends ChangeNotifier {
               'lat': here.latitude,
               'lng': here.longitude,
             },
+            'preferences': preferences,
             if (changed != null)
               'fields': _toSend(changed)
-            else
-              'preferences': preferences,
+            else ...{
+              if (startPlace != null) 'start': placeToSend(startPlace),
+              if (finishPlace != null) 'finish': placeToSend(finishPlace),
+              ...lengthToSend,
+            },
+            if (unlike.isNotEmpty) 'unlike': unlike,
+            // a round trip with no length: ask, rather than pick one
+            'ask_length': true,
           }));
       Map body = response.body.isEmpty ? {} : jsonDecode(response.body);
       if (response.statusCode != 202) {
@@ -232,18 +620,20 @@ class PlannerService extends ChangeNotifier {
     }
   }
 
-  /// The fields as the API takes them - a town found or chosen by its id,
-  /// none for where the user is
-  Map<String, dynamic> _toSend(Map<String, dynamic> changed) {
-    dynamic place(dynamic given) => given is Map
-        ? (given['id'] == null ? null : {'id': given['id']})
-        : given;
-    return {
-      ...changed,
-      'start': place(changed['start']),
-      'finish': place(changed['finish']),
-    };
+  /// How long a round trip is to be, asked before it's planned
+  Future<void> chooseLength(int minutes) async {
+    fields ??= {};
+    fields!['minutes'] = minutes;
+    fields!['miles'] = null;
+    await planAgain();
   }
+
+  /// The fields as the API takes them
+  Map<String, dynamic> _toSend(Map<String, dynamic> changed) => {
+        ...changed,
+        'start': placeToSend(changed['start']),
+        'finish': placeToSend(changed['finish']),
+      };
 
   Future<void> _check() async {
     if (_checking) return;
@@ -269,8 +659,8 @@ class PlannerService extends ChangeNotifier {
           result = job['result'];
           fields = Map<String, dynamic>.from(result?['understood'] ?? {});
           edited = false;
+          _showLength();
           status = PlannerStatus.done;
-          _settingsFrom(fields!); // before it's routed
           await _showTrip();
           notifyListeners();
         case 'choose':
@@ -278,6 +668,7 @@ class PlannerService extends ChangeNotifier {
           result = job['result'];
           fields = Map<String, dynamic>.from(result?['understood'] ?? {});
           edited = false;
+          _showLength();
           status = PlannerStatus.choose;
           message = job['message'] ?? 'Which place did you mean?';
           notifyListeners();
@@ -320,17 +711,7 @@ class PlannerService extends ChangeNotifier {
     await current.loadSuggestion(
       // A round trip ends where it starts - a revisit of the start
       waypoints: current.markRevisits(waypoints: waypoints),
-      stops: [
-        for (Map stop in suggested['stops'] ?? [])
-          PointOfInterest(
-            point: Point(stop['lng'], stop['lat']),
-            type: poiTypeOf(stop['kind'] ?? ''),
-            name: stop['name'] ?? '',
-            description: describePlace(stop),
-            score: (stop['rating'] ?? 0).toDouble(),
-            scored: stop['ratings'] ?? 0,
-          )
-      ],
+      stops: [for (Map stop in suggested['stops'] ?? []) _stopPoint(stop)],
       // The trip's details, for the user to check when they save it
       title: suggested['title'] ?? 'Auto-route trip',
       subTitle: (suggested['tagline'] ?? '').toString().isNotEmpty
@@ -341,10 +722,23 @@ class PlannerService extends ChangeNotifier {
           ? suggested['guide']
           : suggested['summary'] ?? '',
     );
+    _written = _words();
+    _wordings.clear();
+    stopsChanged = false;
+    stopNote = '';
     MapService().leadingWidgetController.changeWidget(1);
     await _showCandidates();
     await _fitTrip(waypoints);
   }
+
+  PointOfInterest _stopPoint(Map stop) => PointOfInterest(
+        point: Point(stop['lng'], stop['lat']),
+        type: poiTypeOf(stop['kind'] ?? ''),
+        name: stop['name'] ?? '',
+        description: describePlace(stop),
+        score: (stop['rating'] ?? 0).toDouble(),
+        scored: stop['ratings'] ?? 0,
+      );
 
   /// Shows the whole trip in the part of the map the drawer doesn't cover
   Future<void> _fitTrip(List<Waypoint> waypoints) async {
@@ -352,8 +746,11 @@ class PlannerService extends ChangeNotifier {
     if (controller == null) return;
     Iterable<num> lngs = waypoints.map((w) => w.point.x);
     Iterable<num> lats = waypoints.map((w) => w.point.y);
+    // On a phone the drawer covers the whole map - put it away to show the
+    // trip (its handle brings Auto-route back)
+    if (compactWeb) MapService().sideDrawerController?.close();
     double side =
-        kIsWeb ? MapService().sideDrawerController?.getWidth() ?? 0 : 0;
+        kIsWeb ? MapService().sideDrawerController?.coverWidth ?? 0 : 0;
     double below =
         kIsWeb ? 0 : MapService().bottomDrawerController?.getHeight() ?? 0;
     try {
@@ -388,6 +785,11 @@ class PlannerService extends ChangeNotifier {
     await _clearCandidates();
     result = null;
     fields = null;
+    startPlace = null;
+    finishPlace = null;
+    hours = usualHours;
+    miles = '';
+    lengthTyped = false;
     status = PlannerStatus.idle;
     message = '';
     notifyListeners();
@@ -517,8 +919,8 @@ class PlannerService extends ChangeNotifier {
         }
 
         if (features.isNotEmpty) {
-          place = features.reduce((a, b) => away(a) <= away(b) ? a : b)[
-              'properties']['label'];
+          place = features.reduce(
+              (a, b) => away(a) <= away(b) ? a : b)['properties']['label'];
         }
       } catch (e) {
         developer.log('PlannerService.candidateAt(): ${e.toString()}',

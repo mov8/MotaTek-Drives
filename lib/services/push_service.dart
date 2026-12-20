@@ -1,6 +1,7 @@
 import 'dart:convert';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import '/constants.dart';
 import '/models/models.dart';
@@ -13,10 +14,48 @@ import 'push_android.dart' if (dart.library.js_interop) 'push_web.dart'
 /// (push_web.dart); on an Android phone, Firebase Cloud Messaging
 /// (push_android.dart).
 /// The server keeps each device's subscription and pushes to it.
+///
+/// They're on unless the user turns them off. A phone (and Android's own
+/// question, where it asks one) can turn them on by itself once someone is
+/// logged in; a browser only asks when something is clicked, so there
+/// they're offered (canOffer).
 class PushService {
   static final PushService _instance = PushService._();
   factory PushService() => _instance;
   PushService._();
+
+  // Remembered on this device once the user turns them off
+  final FlutterSecureStorage _storage = const FlutterSecureStorage(
+    webOptions: WebOptions(dbName: 'MotatekSecure', publicKey: 'Config'),
+    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
+  );
+  static const String _offKey = 'notifications_off';
+  Future<void>? _refreshing;
+
+  Future<bool> get _turnedOff async =>
+      await _storage.read(key: _offKey) == 'true';
+
+  /// Whether to offer them: not on or turned off, and the browser would ask
+  Future<bool> get canOffer async {
+    try {
+      return Setup().jwt.isNotEmpty &&
+          !await _turnedOff &&
+          await platform.needsAClick();
+    } catch (e) {
+      developer.log('Push offer: ${e.toString()}', name: 'error');
+      return false;
+    }
+  }
+
+  /// Calls handle with the text of each push arriving while Drives is on
+  /// screen, on a phone
+  Future<void> listen(void Function(String text) handle) async {
+    try {
+      await platform.listen(handle);
+    } catch (e) {
+      developer.log('Push listen: ${e.toString()}', name: 'error');
+    }
+  }
 
   /// Whether this device can have notifications at all
   Future<bool> get supported => platform.supported();
@@ -27,6 +66,7 @@ class PushService {
   /// Turns notifications on - the browser or phone asks the user first.
   /// Returns '' when they're on, otherwise why not, to show the user
   Future<String> enable() async {
+    await _storage.delete(key: _offKey);
     if (!await supported) {
       return kIsWeb
           ? "This browser can't show notifications."
@@ -55,6 +95,7 @@ class PushService {
 
   /// Turns notifications off for this device
   Future<void> disable() async {
+    await _storage.write(key: _offKey, value: 'true');
     String? subscription = await platform.unsubscribe();
     if (subscription != null && Setup().jwt.isNotEmpty) {
       await _send(subscription, 'unsubscribe');
@@ -62,11 +103,24 @@ class PushService {
   }
 
   /// After logging in, or starting: this device's notifications go to the
-  /// user logged in now (and the server has the subscription as it is now)
-  Future<void> refresh() async {
+  /// user logged in now (and the server has the subscription as it is now) -
+  /// turning them on first, unless the user has turned them off
+  Future<void> refresh() =>
+      // one at a time: Android won't take its question being asked twice
+      _refreshing ??= _refresh().whenComplete(() => _refreshing = null);
+
+  Future<void> _refresh() async {
     if (Setup().jwt.isEmpty) return;
-    String? subscription = await platform.current();
-    if (subscription != null) await _send(subscription, 'subscribe');
+    try {
+      String? subscription = await platform.current();
+      if (subscription != null) {
+        await _send(subscription, 'subscribe');
+      } else if (!await _turnedOff && await platform.turnOnByItself()) {
+        await enable();
+      }
+    } catch (e) {
+      developer.log('Push refresh: ${e.toString()}', name: 'error');
+    }
   }
 
   Future<String> _serverKey() async {

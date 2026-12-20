@@ -9,7 +9,6 @@ class NavigationService {
   // key is the key for the bottom Stack level - the map
   final GlobalKey<NavigatorState> key = GlobalKey<NavigatorState>();
   final GlobalKey<NavigatorState> uiKey = GlobalKey<NavigatorState>();
-  bool showSplash = true;
 
   List<String> headings = [
     'Home',

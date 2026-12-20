@@ -19,11 +19,13 @@ class ScreensAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool showDrawer;
   final bool showOverflow;
   final bool showAction;
+  final bool showLeading; // false: there's no going back
   final VoidCallback? leadingMethod;
   final Icon leadingIcon;
   List<String>? overflowPrompts;
   List<Icon>? overflowIcons;
   List<VoidCallback>? overflowMethods;
+  final List<Widget>? actionButtons;
 
   /// ScreenAppBar is a generalised AppBar for all the setup screens. It handles all
   /// the CRUD methods for use with a device based app.
@@ -39,11 +41,13 @@ class ScreensAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.showDrawer = false,
     this.showOverflow = false,
     this.showAction = false,
+    this.showLeading = true,
     this.leadingMethod,
     this.leadingIcon = const Icon(Icons.arrow_back, size: 30),
     this.overflowPrompts,
     this.overflowIcons,
     this.overflowMethods,
+    this.actionButtons,
   });
   @override
   Widget build(BuildContext context) {
@@ -63,40 +67,43 @@ class ScreensAppBar extends StatelessWidget implements PreferredSizeWidget {
         ),
         textAlign: TextAlign.center,
       ),
-      leading: IconButton(
-        onPressed: () async {
-          if (showDrawer) {
-            leadingMethod!();
-          } else {
-            if (update) {
-              if (updateHeading == '' && updateMethod != null) {
-                await updateMethod!();
-                if (context.mounted) {
-                  Navigator.pop(context);
-                }
-              } else {
-                bool upload = await updateDialog(
-                    context: context,
-                    heading: updateHeading,
-                    subHeading: updateSubHeading);
-                try {
-                  if (upload) {
-                    updateMethod!(upload);
-                  } else if (context.mounted) {
+      automaticallyImplyLeading: showLeading,
+      leading: !showLeading
+          ? null
+          : IconButton(
+              onPressed: () async {
+                if (showDrawer) {
+                  leadingMethod!();
+                } else {
+                  if (update) {
+                    if (updateHeading == '' && updateMethod != null) {
+                      await updateMethod!();
+                      if (context.mounted) {
+                        Navigator.pop(context);
+                      }
+                    } else {
+                      bool upload = await updateDialog(
+                          context: context,
+                          heading: updateHeading,
+                          subHeading: updateSubHeading);
+                      try {
+                        if (upload) {
+                          updateMethod!(upload);
+                        } else if (context.mounted) {
+                          Navigator.pop(context);
+                        }
+                      } catch (e) {
+                        debugPrint('Error: ${e.toString}');
+                      }
+                    }
+                  }
+                  if (!update && context.mounted) {
                     Navigator.pop(context);
                   }
-                } catch (e) {
-                  debugPrint('Error: ${e.toString}');
                 }
-              }
-            }
-            if (!update && context.mounted) {
-              Navigator.pop(context);
-            }
-          }
-        },
-        icon: leadingIcon,
-      ),
+              },
+              icon: leadingIcon,
+            ),
       bottom: ScreensAppBarBottom(
         heading: heading,
         prompt: prompt,
@@ -110,6 +117,7 @@ class ScreensAppBar extends StatelessWidget implements PreferredSizeWidget {
         overflowPrompts: overflowPrompts,
         overflowIcons: overflowIcons,
         overflowMethods: overflowMethods,
+        actionButtons: actionButtons,
       ),
       actions: showAction
           ? [
@@ -138,7 +146,7 @@ class ScreensAppBarBottom extends StatelessWidget
     implements PreferredSizeWidget {
   Function(int)? onItemClick;
   IconButton? leadingButton;
-  List<IconButton>? actionButtons;
+  List<Widget>? actionButtons;
   final String heading;
   final String prompt;
   final bool update;
@@ -193,29 +201,20 @@ class ScreensAppBarBottom extends StatelessWidget
                   leadingButton!
                 else if (kIsWeb)
                   // On the web these forms are shown in the SideDrawer, where
-                  // there's no page to go back from - close puts the page's
-                  // own content back
+                  // there's no page to go back from - close puts back what
+                  // the drawer held before
                   IconButton(
                     icon: Icon(Icons.close, color: textColor),
                     tooltip: 'Close',
-                    onPressed: () =>
-                        MapService().baseShellController?.refillSideDrawer(),
+                    onPressed: () => MapService().sideDrawerController == null
+                        ? MapService().baseShellController?.refillSideDrawer()
+                        : MapService().sideDrawerController!.restore(),
                   ),
                 Expanded(
                   flex: 10,
                   child: Align(
                     alignment: Alignment.bottomLeft,
-                    child: FittedBox(
-                      child: Text(
-                        prompt,
-                        style: TextStyle(
-                          color: textColor,
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
+                    child: FittedBox(child: _title()),
                   ),
                 ),
                 if (actionButtons != null) ...[
@@ -231,17 +230,17 @@ class ScreensAppBarBottom extends StatelessWidget
                       onPressed: () => _showCustomMenu(context),
                     ),
                   ),
-                  if (showAction) ...[
-                    IconButton(
-                      onPressed: () => updateMethod!(true),
-                      icon: Icon(
-                        Icons.check,
-                        size: 30,
-                        color: textColor,
-                      ),
-                    )
-                  ],
                 ],
+                // save - with or without a menu
+                if (showAction)
+                  IconButton(
+                    onPressed: () => updateMethod!(true),
+                    icon: Icon(
+                      Icons.check,
+                      size: 30,
+                      color: textColor,
+                    ),
+                  ),
               ],
             ),
           ),
@@ -250,6 +249,27 @@ class ScreensAppBarBottom extends StatelessWidget
           if (content != null) Expanded(child: content!),
         ],
       ),
+    );
+  }
+
+  /// On the web this is the top of the SideDrawer, and all that names the
+  /// screen: its [heading], with the [prompt] under it. On a phone the
+  /// heading is in the app bar above, so there's just the prompt.
+  Widget _title() {
+    final bool named = kIsWeb && heading.isNotEmpty;
+    final Text main = Text(
+      named ? heading : prompt,
+      style: TextStyle(
+          color: textColor, fontSize: 20, fontWeight: FontWeight.bold),
+    );
+    if (!named || prompt.isEmpty || prompt == heading) return main;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        main,
+        Text(prompt, style: TextStyle(color: textColor, fontSize: 14)),
+      ],
     );
   }
 
@@ -316,6 +336,27 @@ class ScreensAppBarBottom extends StatelessWidget
 
   @override
   Size get preferredSize => const Size.fromHeight(kToolbarHeight + 45);
+}
+
+/// A white card, scrolling when it's taller than the space: the body of Log in,
+/// Register and Synchronise, and what an empty page shows
+class FormCard extends StatelessWidget {
+  final Widget child;
+  const FormCard({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Card(
+              margin: const EdgeInsets.all(4),
+              child: Padding(padding: const EdgeInsets.all(16), child: child),
+            ),
+          ),
+        ),
+      );
 }
 
 Future<bool> updateDialog(

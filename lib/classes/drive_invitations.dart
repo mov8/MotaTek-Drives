@@ -84,93 +84,100 @@ class _DriveInvitationsState extends State<DriveInvitations>
               itemBuilder: (context, index) => Padding(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 0.0, vertical: 5.0),
-                child: ExpansionTile(
-                  title: Text(
-                    widget.groupDrivers[index].name,
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                  ),
-                  subtitle: Row(children: [
-                    Expanded(
-                      flex: 2,
-                      child: Text(
-                        '${widget.groupDrivers[index].count} member${widget.groupDrivers[index].count == 1 ? '' : 's'}',
+                child: RrExpansionTile(
+                    context: context,
+                    child: ExpansionTile(
+                      title: Text(
+                        widget.groupDrivers[index].name,
                         style: TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.bold),
+                            fontSize: 20, fontWeight: FontWeight.bold),
                       ),
-                    ),
-                    Expanded(
-                      flex: 5,
-                      child: Text(
-                          ' invited: ${widget.groupDrivers[index].invited} accepted: ${widget.groupDrivers[index].accepted}'),
-                    ),
-                  ]),
-                  children: [
-                    // A large group needn't be ticked one by one
-                    if (_invitable(index).isNotEmpty)
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          TextButton.icon(
-                            icon: const Icon(Icons.check_box_outlined),
-                            label: const Text('Select all'),
-                            onPressed: () => _inviteAll(index, true),
+                      subtitle: Row(children: [
+                        Expanded(
+                          flex: 2,
+                          child: Text(
+                            '${widget.groupDrivers[index].count} member${widget.groupDrivers[index].count == 1 ? '' : 's'}',
+                            style: TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.bold),
                           ),
-                          TextButton.icon(
-                            icon: const Icon(Icons.check_box_outline_blank),
-                            label: const Text('Deselect all'),
-                            onPressed: () => _inviteAll(index, false),
+                        ),
+                        Expanded(
+                          flex: 5,
+                          child: Text(
+                              ' invited: ${widget.groupDrivers[index].invited} accepted: ${widget.groupDrivers[index].accepted}'),
+                        ),
+                      ]),
+                      children: [
+                        // A large group needn't be ticked one by one
+                        if (_invitable(index).isNotEmpty)
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              TextButton.icon(
+                                icon: const Icon(Icons.check_box_outlined),
+                                label: const Text('Select all'),
+                                onPressed: () => _inviteAll(index, true),
+                              ),
+                              TextButton.icon(
+                                icon: const Icon(Icons.check_box_outline_blank),
+                                label: const Text('Deselect all'),
+                                onPressed: () => _inviteAll(index, false),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                    if (widget.groupDrivers[index].invitees.isNotEmpty)
-                      ListView.builder(
-                        itemCount: widget.groupDrivers[index].invitees.length,
+                        if (widget.groupDrivers[index].invitees.isNotEmpty)
+                          ListView.builder(
+                            itemCount:
+                                widget.groupDrivers[index].invitees.length,
 
-                        /// Shrinkwrap calculates the space needed so NOT for very long lists
-                        shrinkWrap: true,
-                        // 2. This disables scrolling within this inner list, so the
-                        //    user scrolls the main page instead.
-                        physics: NeverScrollableScrollPhysics(),
-                        itemBuilder: (context, idx) => Padding(
-                          padding: EdgeInsets.symmetric(
-                              horizontal: 0.0, vertical: 5.0),
-                          child: ListTile(
-                            leading:
-                                getLeading(groupIndex: index, driverIndex: idx),
-                            title: Text(
-                              '${widget.groupDrivers[index].invitees[idx]['forename'] ?? ''} ${widget.groupDrivers[index].invitees[idx]['surname'] ?? ''}',
-                              style: TextStyle(
-                                  fontSize: 18, fontWeight: FontWeight.bold),
-                            ),
-                            subtitle: Text(
-                              widget.groupDrivers[index].invitees[idx]
-                                      ['email'] ??
-                                  '',
-                              style: TextStyle(fontSize: 18),
+                            /// Shrinkwrap calculates the space needed so NOT for very long lists
+                            shrinkWrap: true,
+                            // 2. This disables scrolling within this inner list, so the
+                            //    user scrolls the main page instead.
+                            physics: NeverScrollableScrollPhysics(),
+                            itemBuilder: (context, idx) => Padding(
+                              padding: EdgeInsets.symmetric(
+                                  horizontal: 0.0, vertical: 5.0),
+                              child: ListTile(
+                                leading: getLeading(
+                                    groupIndex: index, driverIndex: idx),
+                                title: Text(
+                                  '${widget.groupDrivers[index].invitees[idx]['forename'] ?? ''} ${widget.groupDrivers[index].invitees[idx]['surname'] ?? ''}',
+                                  style: TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold),
+                                ),
+                                subtitle: Text(
+                                  widget.groupDrivers[index].invitees[idx]
+                                          ['email'] ??
+                                      '',
+                                  style: TextStyle(fontSize: 18),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                    if (widget.groupDrivers[index].invitees.isEmpty)
-                      SizedBox(
-                        height: 400,
-                        child: Column(
-                          children: [
-                            Text(
-                              '${widget.groupDrivers[index].name} has no members',
-                              style: TextStyle(
-                                  fontSize: 20, fontWeight: FontWeight.bold),
+                        if (widget.groupDrivers[index].invitees.isEmpty)
+                          SizedBox(
+                            height: 400,
+                            child: Column(
+                              children: [
+                                Text(
+                                  '${widget.groupDrivers[index].name} has no members',
+                                  style: TextStyle(
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.bold),
+                                ),
+                                Text(
+                                  'Use "Groups I Manage" to add members',
+                                  style: TextStyle(
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.bold),
+                                ),
+                              ],
                             ),
-                            Text(
-                              'Use "Groups I Manage" to add members',
-                              style: TextStyle(
-                                  fontSize: 20, fontWeight: FontWeight.bold),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
+                          ),
+                      ],
+                    )),
               ),
             ),
           ),
@@ -226,7 +233,7 @@ class _DriveInvitationsState extends State<DriveInvitations>
     int tripIndex = -1;
     int inviteeIndex = -1;
     for (int i = 0; i < _changes.length; i++) {
-      if (_changes[i]['myTripId'] == widget.myTripItem.id) {
+      if (_changes[i]['myTripUri'] == widget.myTripItem.uri) {
         tripIndex = i;
         for (int j = 0; j < _changes[i]['invitees'].length; j++) {
           if (_changes[i]['invitees'][j]['email'] ==
@@ -242,7 +249,8 @@ class _DriveInvitationsState extends State<DriveInvitations>
       _changes[tripIndex]['invitees'].removeAt(inviteeIndex);
     } else if (value == true && inviteeIndex == -1) {
       if (tripIndex == -1) {
-        _changes.add({'myTripId': widget.myTripItem.id});
+        // by uri: saved trips all have the id -1
+        _changes.add({'myTripUri': widget.myTripItem.uri});
         tripIndex = _changes.length - 1;
         _changes[tripIndex]['invitees'] = [];
       }

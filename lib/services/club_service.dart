@@ -5,7 +5,7 @@ import 'package:http/http.dart' as http;
 import '/constants.dart';
 import '/models/models.dart';
 import '/services/services.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 
 /// A club the user is in, and their role in it - member or admin
 class Club {

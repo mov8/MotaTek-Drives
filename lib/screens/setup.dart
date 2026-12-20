@@ -3,9 +3,10 @@ import 'package:flutter/foundation.dart';
 import '/models/other_models.dart';
 import '/classes/classes.dart';
 import '/helpers/edit_helpers.dart';
-import '/helpers/hive_helpers.dart' show UserRepository;
 import '/services/push_service.dart';
+import '/services/settings_sync.dart';
 import '/services/web_helper.dart' show setNewsEmails;
+import '/theme.dart';
 
 class SetupForm extends StatefulWidget {
   Function(bool)? onChange;
@@ -57,15 +58,12 @@ class _SetupFormState extends State<SetupForm> {
   Future<void> _update({bool update = false}) async {
     if (update) {
       try {
-        UserRepository userRepository = UserRepository();
-        await userRepository.openBox();
-        await userRepository.saveSetup();
-        _saved = true;
+        _saved = true; // before the screen can close and put them back
+        await saveSettings();
       } catch (e) {
         debugPrint('Error saving setup: ${e.toString()}');
       }
     }
-    // saveSetupToApi(); <-- to debug api only
     if (mounted) {
       Navigator.pop(context);
     }
@@ -163,7 +161,13 @@ class _SetupViewState extends State<SetupView> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Theme(
+        data: Theme.of(context).copyWith(switchTheme: drivesSwitchTheme),
+        // a Builder, so what's inside sees that theme
+        child: Builder(builder: _settings),
+      );
+
+  Widget _settings(BuildContext context) {
     return SingleChildScrollView(
       child: Column(
         children: [
@@ -291,6 +295,24 @@ class _SetupViewState extends State<SetupView> {
             secondary: Icon(Icons.directions_boat_outlined,
                 size: 30, color: _textColor),
           ),
+          ListTile(
+            leading: Icon(Icons.auto_awesome, size: 30, color: _textColor),
+            title: Text('Places Auto-route favours',
+                style: textStyle(context: context, color: _textColor)),
+            subtitle: Text(
+                "Used when your request doesn't say what you'd like to see",
+                style: TextStyle(color: _textColor)),
+          ),
+          _like('Castles and historic houses', Setup().likeHistoric,
+              (value) => Setup().likeHistoric = value),
+          _like('Museums and galleries', Setup().likeMuseums,
+              (value) => Setup().likeMuseums = value),
+          _like('Gardens and nature', Setup().likeNature,
+              (value) => Setup().likeNature = value),
+          _like('Viewpoints', Setup().likeViews,
+              (value) => Setup().likeViews = value),
+          _like('Churches and monuments', Setup().likeChurches,
+              (value) => Setup().likeChurches = value),
           SwitchListTile(
             title: Text('Show un-reviewed pubs and bars',
                 style: textStyle(context: context, color: _textColor)),
@@ -582,6 +604,46 @@ class _SetupViewState extends State<SetupView> {
             const Expanded(child: SizedBox()),
           ]),
           SizedBox(height: 75),
+        ],
+      ),
+    );
+  }
+
+  /// A slider from Less to More, in five steps
+  Widget _like(String name, int value, void Function(int) set) {
+    final TextStyle style = TextStyle(color: _textColor);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(name, style: style),
+          Row(children: [
+            Text('Less', style: style),
+            Expanded(
+              child: Slider(
+                value: value.clamp(-2, 2).toDouble(),
+                min: -2,
+                max: 2,
+                divisions: 4,
+                activeColor: _textColor,
+                inactiveColor: _textColor.withValues(alpha: 0.3),
+                label: const [
+                  'Much less',
+                  'Less',
+                  'No preference',
+                  'More',
+                  'Much more'
+                ][value.clamp(-2, 2) + 2],
+                semanticFormatterCallback: (_) => name,
+                onChanged: (chosen) => setState(() {
+                  _hasChanged();
+                  set(chosen.round());
+                }),
+              ),
+            ),
+            Text('More', style: style),
+          ]),
         ],
       ),
     );

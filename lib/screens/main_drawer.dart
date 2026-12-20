@@ -1,4 +1,6 @@
 import '/constants.dart';
+import '/helpers/version_helpers.dart';
+import '/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import '/screens/screens.dart';
@@ -13,52 +15,47 @@ class MainDrawer extends StatefulWidget {
 }
 
 class _MainDrawerState extends State<MainDrawer> {
+  final Future<String> _version = versionLine();
+
   @override
   Widget build(BuildContext context) {
     double width = kIsWeb ? 0.3 : 0.75;
     return Drawer(
       width: MediaQuery.of(context).size.width * width,
       child: ListView(
+        // the header's colour runs up behind the status bar
+        padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
         children: [
           DrawerHeader(
             decoration: BoxDecoration(
-              color: Colors.blue,
+              color: DrivesColours.current.brand,
             ),
-            child: Center(
-              child: Row(
-                children: [
-                  Expanded(
-                    flex: 2,
-                    child: Icon(
-                      Icons.pin_drop,
-                      color: Colors.white,
-                      size: 50,
-                    ),
-                  ),
-                  Expanded(
-                    flex: 8,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.start,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text('Drives ',
-                            style:
-                                TextStyle(color: Colors.white, fontSize: 30)),
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(0, 0, 0, 4),
-                          child: Text(
-                            'v${appVersion['major']}.${appVersion['minor']}.${appVersion['patch']} ${appVersion['suffix']}',
-                            style: TextStyle(
+            child: Row(
+              children: [
+                Image.asset('assets/images/logo.png', width: 80, height: 80),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Drives',
+                          style: TextStyle(
                               color: Colors.white,
-                              fontSize: 20,
-                            ),
-                          ),
+                              fontSize: 34,
+                              fontWeight: FontWeight.bold)),
+                      FutureBuilder<String>(
+                        future: _version,
+                        builder: (context, snapshot) => Text(
+                          snapshot.data ?? '',
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 16),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
           HelpTip(

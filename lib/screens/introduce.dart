@@ -7,6 +7,7 @@ import '/constants.dart';
 import '/classes/classes.dart';
 import '/theme.dart';
 
+/// Invite a new user: someone not yet using Drives is emailed how to get it
 class IntroduceForm extends StatefulWidget {
   const IntroduceForm({super.key, setup});
 
@@ -15,235 +16,148 @@ class IntroduceForm extends StatefulWidget {
 }
 
 class _IntroduceFormState extends State<IntroduceForm> {
-  late FocusNode _fn1;
-  late TextEditingController _controller1;
-  late TextEditingController _controller2;
-  late TextEditingController _controller3;
-  late TextEditingController _controller4;
+  final FocusNode _first = FocusNode();
+  final TextEditingController _forename = TextEditingController();
+  final TextEditingController _surname = TextEditingController();
+  final TextEditingController _email = TextEditingController();
+  final TextEditingController _phone = TextEditingController();
+  bool _sending = false;
 
-  bool _isComplete = false;
-  List<bool> _fieldStates = [false, false, false, false];
-
-  @override
-  void initState() {
-    super.initState();
-    _fn1 = FocusNode();
-    _controller1 = TextEditingController();
-    _controller2 = TextEditingController();
-    _controller3 = TextEditingController();
-    _controller4 = TextEditingController();
-  }
+  // what happened to the last invitation
+  String _result = '';
+  bool _failed = false;
 
   @override
   void dispose() {
-    _fn1.dispose();
-    _controller1.dispose();
-    _controller2.dispose();
-    _controller3.dispose();
-    _controller4.dispose();
+    _first.dispose();
+    _forename.dispose();
+    _surname.dispose();
+    _email.dispose();
+    _phone.dispose();
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    if (kIsWeb) {
-      return ScreensAppBarBottom(
-          heading: 'Introduce a new user to Drives',
-          prompt: 'Please enter all the details below.',
-          updateHeading: 'You have added user details.',
-          updateSubHeading: 'Press Save to confirm the changes or Ignore',
-          update: _isComplete,
-          updateMethod: (ok) => invite(update: ok),
-          showAction: _isComplete,
-          textColor: DrivesColours.current.ink,
-          content: portraitView());
-    } else {
-      return Scaffold(
-        backgroundColor: Colors.blue,
-        appBar: ScreensAppBar(
-          heading: 'Introduce a new user to Drives',
-          prompt: 'Please enter all the details below.',
-          updateHeading: 'You have added user details.',
-          updateSubHeading: 'Press Save to confirm the changes or Ignore',
-          update: _isComplete,
-          updateMethod: (ok) => invite(update: ok),
-          showAction: _isComplete,
-        ),
-        body: portraitView(),
-      );
+  bool get _forenameOk => _forename.text.trim().isNotEmpty;
+  bool get _surnameOk => _surname.text.trim().isNotEmpty;
+  bool get _emailOk => emailRegex.hasMatch(_email.text.trim());
+  bool get _phoneOk => _phone.text.trim().length > 9;
+  bool get _ready => _forenameOk && _surnameOk && _emailOk && _phoneOk;
+
+  Future<void> _invite() async {
+    if (!_ready || _sending) return;
+    final String email = _email.text.trim();
+    setState(() {
+      _sending = true;
+      _result = '';
+    });
+    bool sent = false;
+    try {
+      sent = await inviteWebUser(
+              body: jsonEncode({
+            'forename': _forename.text.trim(),
+            'surname': _surname.text.trim(),
+            'email': email,
+            'phone': _phone.text.trim(),
+          })) ==
+          200;
+    } catch (e) {
+      debugPrint('Invitation: ${e.toString()}');
     }
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      _failed = !sent;
+      _result = sent
+          ? 'Invitation emailed to $email.'
+          : "The invitation couldn't be sent - please try again.";
+      if (sent) {
+        _forename.clear();
+        _surname.clear();
+        _email.clear();
+        _phone.clear();
+        _first.requestFocus();
+      }
+    });
   }
 
-  Map<String, dynamic> invited = {};
+  Widget _field(TextEditingController controller, String label, bool ok,
+          {TextInputType keyboard = TextInputType.name,
+          FocusNode? focus,
+          bool last = false}) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: TextField(
+          controller: controller,
+          focusNode: focus,
+          autofocus: focus != null,
+          style: formTextStyle,
+          keyboardType: keyboard,
+          textCapitalization: keyboard == TextInputType.name
+              ? TextCapitalization.words
+              : TextCapitalization.none,
+          autocorrect: false,
+          inputFormatters: keyboard == TextInputType.emailAddress
+              ? [LowerCaseTextFormatter()]
+              : null,
+          textInputAction: last ? TextInputAction.done : TextInputAction.next,
+          onChanged: (_) => setState(() => _result = ''),
+          onSubmitted: (_) => last ? _invite() : null,
+          decoration: formDecoration(label,
+              suffixIcon:
+                  Icon(ok ? Icons.check_circle_outline : Icons.star_outline)),
+        ),
+      );
 
-  Widget portraitView() {
-    _isComplete = dataComplete() ? _isComplete : false;
-    Color textColor = kIsWeb ? Colors.black : Colors.white;
-    return SingleChildScrollView(
-      child: Column(
+  Widget _form() => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
-            child: TextFormField(
-              autofocus: true,
-              focusNode: _fn1,
-              textInputAction: TextInputAction.next,
-              controller: _controller1,
-              decoration: InputDecoration(
-                border: OutlineInputBorder(),
-                hintText: 'Enter forename',
-                hintStyle: hintStyle(context: context),
-                labelText: 'Forename',
-                labelStyle: labelStyle(context: context),
-                suffixIcon: Icon(_fieldStates[0]
-                    ? Icons.check_circle_outline
-                    : Icons.star_outline),
-              ),
-              textCapitalization: TextCapitalization.words,
-              keyboardType: TextInputType.name,
-              textAlign: TextAlign.left,
-              style: textStyle(context: context, color: textColor),
-              onChanged: (text) {
-                invited['forename'] = text;
-                if (!_isComplete && dataComplete()) {
-                  setState(() => _isComplete = true);
-                }
-              },
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-            child: TextFormField(
-              textInputAction: TextInputAction.next,
-              controller: _controller2,
-              decoration: InputDecoration(
-                  border: OutlineInputBorder(),
-                  hintText: 'Enter surname',
-                  hintStyle: hintStyle(context: context),
-                  labelText: 'Surname',
-                  labelStyle: labelStyle(context: context),
-                  suffixIcon: Icon(_fieldStates[1]
-                      ? Icons.check_circle_outline
-                      : Icons.star_outline)),
-              textAlign: TextAlign.left,
-              keyboardType: TextInputType.name,
-              textCapitalization: TextCapitalization.words,
-              style: textStyle(context: context, color: textColor),
-              onChanged: (text) {
-                invited['surname'] = text;
-                text;
-                if (!_isComplete && dataComplete()) {
-                  setState(() => _isComplete = true);
-                }
-              },
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-            child: TextFormField(
-              textInputAction: TextInputAction.next,
-              controller: _controller3,
-              keyboardType: TextInputType.emailAddress,
-              decoration: InputDecoration(
-                  border: OutlineInputBorder(),
-                  hintText: 'Enter email address',
-                  hintStyle: hintStyle(context: context),
-                  labelText: 'Email address',
-                  labelStyle: labelStyle(context: context),
-                  suffixIcon: Icon(_fieldStates[2]
-                      ? Icons.check_circle_outline
-                      : Icons.star_outline)),
-              textAlign: TextAlign.left,
-              style: textStyle(context: context, color: textColor),
-              onChanged: (text) {
-                invited['email'] = text;
-                if (!_isComplete && dataComplete()) {
-                  setState(() => _isComplete = true);
-                }
-              },
-              validator: (value) => value != null && !emailRegex.hasMatch(value)
-                  ? 'Enter a valid email address'
-                  : null,
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-            child: TextFormField(
-              textInputAction: TextInputAction.done,
-              controller: _controller4,
-              decoration: InputDecoration(
-                  border: OutlineInputBorder(),
-                  hintText: 'Enter mobile phone number',
-                  hintStyle: hintStyle(context: context),
-                  labelText: 'Mobile phone number',
-                  labelStyle: labelStyle(context: context),
-                  suffixIcon: Icon(_fieldStates[3]
-                      ? Icons.check_circle_outline
-                      : Icons.star_outline)),
-              textAlign: TextAlign.left,
-              keyboardType: TextInputType.phone,
-              style: textStyle(context: context, color: textColor),
-              onChanged: (text) {
-                invited['phone'] = text;
-                if (!_isComplete && dataComplete()) {
-                  setState(() => _isComplete = true);
-                }
-              },
-            ),
+          Text('They are emailed how to get Drives. Fill in all four boxes.',
+              style: TextStyle(fontSize: 18, color: DrivesColours.current.ink)),
+          const SizedBox(height: 16),
+          _field(_forename, 'Forename', _forenameOk, focus: _first),
+          _field(_surname, 'Surname', _surnameOk),
+          _field(_email, 'Email address', _emailOk,
+              keyboard: TextInputType.emailAddress),
+          _field(_phone, 'Mobile phone number', _phoneOk,
+              keyboard: TextInputType.phone, last: true),
+          if (_result.isNotEmpty) ...[
+            Text(_result,
+                style: TextStyle(
+                    fontSize: 18,
+                    color:
+                        _failed ? Colors.red.shade800 : Colors.green.shade800)),
+            const SizedBox(height: 14),
+          ],
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(52),
+                textStyle: const TextStyle(fontSize: 20)),
+            icon: const Icon(Icons.send_outlined),
+            label: Text(_sending ? 'Please wait...' : 'Send invitation'),
+            onPressed: _ready && !_sending ? _invite : null,
           ),
         ],
+      );
+
+  /// Laid out as Log in is: a white card under the app bar
+  @override
+  Widget build(BuildContext context) {
+    final Widget content = FormCard(child: _form());
+    if (kIsWeb) {
+      return ScreensAppBarBottom(
+        heading: 'Invite a new user',
+        prompt: 'Invite someone to Drives.',
+        textColor: DrivesColours.current.ink,
+        content: content,
+      );
+    }
+    return Scaffold(
+      backgroundColor: DrivesColours.current.brand,
+      appBar: ScreensAppBar(
+        heading: 'Invite a new user',
+        prompt: 'Invite someone to Drives.',
       ),
+      body: content,
     );
-  }
-
-  void invite({bool update = false}) async {
-    if (update) {
-      invited['new_user'] = true;
-      await inviteWebUser(body: jsonEncode(invited)) == 200;
-      setState(() => clearData());
-    }
-    setState(() => _isComplete = false);
-    return;
-  }
-
-  bool dataComplete() {
-    bool update = false;
-    if (_fieldStates[0] != (invited['forename'] ?? '').length > 2) {
-      _fieldStates[0] = (invited['forename'] ?? '').length > 2;
-      update = true;
-    }
-    if (_fieldStates[1] != (invited['surname'] ?? '').length > 2) {
-      _fieldStates[1] = (invited['surname'] ?? '').length > 2;
-      update = true;
-    }
-    if (_fieldStates[2] != emailRegex.hasMatch(invited['email'] ?? '')) {
-      _fieldStates[2] = emailRegex.hasMatch(invited['email'] ?? '');
-      update = true;
-    }
-    if (_fieldStates[3] != (invited['phone'] ?? '').length > 9) {
-      _fieldStates[3] = (invited['phone'] ?? '').length > 9;
-      update = true;
-    }
-    if (update) {
-      setState(() => _isComplete = _fieldStates[0] &&
-          _fieldStates[1] &&
-          _fieldStates[2] &&
-          _fieldStates[3]);
-    }
-    return _fieldStates[0] &&
-        _fieldStates[1] &&
-        _fieldStates[2] &&
-        _fieldStates[3];
-  }
-
-  clearData() {
-    _fieldStates = [false, false, false, false];
-    invited = {};
-    _controller1.clear();
-    _controller2.clear();
-    _controller3.clear();
-    _controller4.clear();
-    _fn1.requestFocus();
-    _isComplete = false;
   }
 }

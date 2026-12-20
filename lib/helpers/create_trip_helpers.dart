@@ -2,11 +2,12 @@ import 'package:flutter/material.dart' hide Route;
 import 'dart:convert';
 import 'package:uuid/uuid.dart';
 import 'dart:math';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:http/http.dart' as http;
 import '/models/models.dart';
 import '/constants.dart';
 import '/classes/classes.dart';
+import '/services/planner_service.dart';
 
 enum ChipRequest { none, arrow, burger, details }
 
@@ -64,7 +65,8 @@ Map<String, dynamic> getBlTr({required Size screenSize, double factor = 1}) {
   return {"bl": Point(bottom, left), "tr": Point(top, right)};
 }
 
-/// What the router is asked to avoid, from the user's settings. The avoid
+/// What the router is asked to avoid, from the user's settings - or for
+/// Auto-route's suggestion, what it was planned with. The avoid
 /// classes are defined in the router's profile (OSRM car.lua), which only
 /// takes some combinations: each class on its own, and
 /// motorway,trunk,primary - anything else is refused and the trip isn't
@@ -75,10 +77,11 @@ Map<String, dynamic> getBlTr({required Size screenSize, double factor = 1}) {
 /// The router's profile doesn't yet mark trunk and primary roads, so it
 /// accepts them but still uses main roads; AI assist steers off them itself.
 String setAvoiding() {
-  if (Setup().avoidAroads) return '&exclude=motorway,trunk,primary';
-  if (Setup().avoidMotorways) return '&exclude=motorway';
-  if (Setup().avoidFerries) return '&exclude=ferry';
-  if (Setup().avoidTollRoads) return '&exclude=toll';
+  final Map<String, bool> avoid = PlannerService().routeAvoids;
+  if (avoid['quiet_roads']!) return '&exclude=motorway,trunk,primary';
+  if (avoid['avoid_motorways']!) return '&exclude=motorway';
+  if (avoid['avoid_ferries']!) return '&exclude=ferry';
+  if (avoid['avoid_tolls']!) return '&exclude=toll';
   return '';
 }
 
@@ -135,7 +138,8 @@ Future<RouterData> getRouterData(
   var url = Uri.parse(
       '$urlRouter$waypoints?steps=true&annotations=true&geometries=geojson&overview=full$avoid');
   try {
-    var response = await routerHttpGet(url).timeout(const Duration(seconds: 20));
+    var response =
+        await routerHttpGet(url).timeout(const Duration(seconds: 20));
     if ([200, 201].contains(response.statusCode)) {
       jsonResponse = jsonDecode(response.body);
       if (jsonResponse == null) {

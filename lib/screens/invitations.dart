@@ -5,76 +5,77 @@ import '/models/models.dart';
 import '/classes/classes.dart';
 import '/services/services.dart';
 import '/helpers/helpers.dart';
+import '/constants.dart';
+import '/screens/vehicle_details.dart';
 import '/theme.dart';
 
 class InvitationsScreen extends StatefulWidget {
-  const InvitationsScreen({super.key, setup});
+  /// The invitations in [state] - the API's, unless a test says otherwise
+  final Future<List<EventInvitation>> Function({int state}) load;
+
+  const InvitationsScreen(
+      {super.key, setup, this.load = getInvitationsByUser});
 
   @override
   State<InvitationsScreen> createState() => _InvitationsScreenState();
 }
 
 class _InvitationsScreenState extends State<InvitationsScreen> {
-  int introduce = 0;
-  bool choosing = true;
   late Future<bool> dataloaded;
-  late FocusNode fn1;
-  bool _expanded = false;
-  int? _openIndex = -1;
 
   List<EventInvitation> invitations = [];
-  final List<EventInvitation> _refused = [];
-  final List<EventInvitation> _accepted = [];
-  final ImageRepository _imageRepository = ImageRepository();
-  String introduceName = 'Invitations';
+
+  /// Answers not yet sent, by invitation: accepted (2) or declined (1) - the
+  /// last one given
+  final Map<String, int> _answers = {};
   List<String> overflowPrompts = [];
   List<void Function()> overflowMethods = [];
   List<Icon> overflowIcons = [];
-  bool _edited = false;
-  int introduceIndex = 0;
-  String testString = '';
-  TripItem? _tripItem = TripItem(title: '');
-  List<Photo>? _photos = [];
-  GroupDriveInvitationTileController? _activeController;
   @override
   void initState() {
     super.initState();
-    fn1 = FocusNode();
-    setOverflows(false);
+    setOverflows();
     dataloaded = dataFromWeb();
   }
 
-  @override
-  void dispose() {
-    // Clean up the focus node when the Form is disposed.
-    fn1.dispose();
-    super.dispose();
-  }
-
   Future<bool> dataFromWeb() async {
-    invitations = await getInvitationsByUser(state: 2);
-    _expanded = false;
+    invitations = await widget.load(state: 2);
     return true;
   }
+
+  int _count(int state) => _answers.values.where((a) => a == state).length;
+
+  String _counted(int state, String verb) => _count(state) == 0
+      ? ''
+      : 'You have $verb ${_count(state)} '
+          'invitation${_count(state) > 1 ? 's' : ''}';
+
+  String get _heading => _counted(1, 'declined').isNotEmpty
+      ? _counted(1, 'declined')
+      : _counted(2, 'accepted');
+
+  String get _subHeading =>
+      _counted(1, 'declined').isNotEmpty ? _counted(2, 'accepted') : '';
+
+  void _answer(EventInvitation invitation, int state) => setState(() {
+        invitation.accepted = state;
+        _answers[invitation.id] = state;
+      });
 
   @override
   Widget build(BuildContext context) {
     if (kIsWeb) {
       return ScreensAppBarBottom(
-        heading: 'Group drive invitations',
+        heading: "Events to which I've been invited",
         prompt: 'Swipe right to accept, left to decline.',
-        updateHeading: _refused.isNotEmpty
-            ? "You have declined ${_refused.length} invitation${_refused.length > 1 ? 's' : ''}"
-            : "You have accepted ${_accepted.length} invitation${_accepted.length > 1 ? 's' : ''}",
-        updateSubHeading: _refused.isNotEmpty && _accepted.isNotEmpty
-            ? "You have accepted ${_accepted.length} invitation${_accepted.length > 1 ? 's' : ''}"
-            : '',
-        update: _edited,
+        updateHeading: _heading,
+        updateSubHeading: _subHeading,
+        update: _answers.isNotEmpty,
         overflowPrompts: overflowPrompts,
         overflowIcons: overflowIcons,
         overflowMethods: overflowMethods,
         showOverflow: true,
-        showAction: _edited,
+        showAction: _answers.isNotEmpty,
         updateMethod: (update) => _update(update: update),
         textColor: DrivesColours.current.ink,
         content: FutureBuilder<bool>(
@@ -104,18 +105,14 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
       appBar: ScreensAppBar(
         heading: 'Group drive invitations',
         prompt: 'Swipe right to accept, left to decline.',
-        updateHeading: _refused.isNotEmpty
-            ? "You have declined ${_refused.length} invitation${_refused.length > 1 ? 's' : ''}"
-            : "You have accepted ${_accepted.length} invitation${_accepted.length > 1 ? 's' : ''}",
-        updateSubHeading: _refused.isNotEmpty && _accepted.isNotEmpty
-            ? "You have accepted ${_accepted.length} invitation${_accepted.length > 1 ? 's' : ''}"
-            : '',
-        update: _edited,
+        updateHeading: _heading,
+        updateSubHeading: _subHeading,
+        update: _answers.isNotEmpty,
         overflowPrompts: overflowPrompts,
         overflowIcons: overflowIcons,
         overflowMethods: overflowMethods,
         showOverflow: true,
-        showAction: _edited,
+        showAction: _answers.isNotEmpty,
         updateMethod: (update) => _update(update: update),
       ),
       body: FutureBuilder<bool>(
@@ -141,34 +138,9 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     );
   }
 
-  void getData({int mode = 0}) {
-    debugPrint('mode: $mode');
-  }
-
-  _startDrive() {
-    startDrive(_openIndex!);
-  }
-
-  _downloadDrive() {
-    saveDrive(_openIndex!);
-  }
-
-  getData1() async {
-    invitations = await getInvitationsByUser(state: 0);
-    _expanded = false;
-    setState(() => {});
-  }
-
-  getData2() async {
-    invitations = await getInvitationsByUser(state: 1);
-    _expanded = false;
-    setState(() => {});
-  }
-
-  getData3() async {
-    invitations = await getInvitationsByUser(state: 2);
-    _expanded = false;
-    setState(() => {});
+  Future<void> _show(int state) async {
+    final List<EventInvitation> found = await widget.load(state: state);
+    if (mounted) setState(() => invitations = found);
   }
 
   Widget portraitView() {
@@ -182,52 +154,48 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
                 20 * 0.93), // 200,
             child: ListView.builder(
               itemCount: invitations.length,
-              itemBuilder: (context, index) => Dismissible(
-                key: UniqueKey(),
-                confirmDismiss: (direction) async {
-                  _edited = true;
-                  if (direction == DismissDirection.startToEnd) {
-                    setState(() => invitations[index].accepted = 2);
-                    _accepted.add(invitations[index]);
+              itemBuilder: (context, index) {
+                final EventInvitation invitation = invitations[index];
+                return Dismissible(
+                  // The same tile for the same invitation: a new key each
+                  // time made it again, so it shut as soon as it opened
+                  key: ValueKey(invitation.id),
+                  confirmDismiss: (direction) async {
+                    if (direction != DismissDirection.startToEnd) return true;
+                    _answer(invitation, 2);
                     return false;
-                  }
-                  return true;
-                },
-                onDismissed: (direction) {
-                  if (direction == DismissDirection.endToStart) {
-                    _refused.add(invitations[index]);
-                    _edited = true;
-                    setState(() => invitations.removeAt(index));
-                  } else {
-                    _accepted.add(invitations[index]);
-                    _edited = true;
-                    setState(() => invitations[index].accepted = 1);
-                  }
-                },
-                background: Container(color: DrivesColours.current.neutral),
-                child: GroupDriveInvitationTile(
-                  imageRepository: _imageRepository,
-                  controller: GroupDriveInvitationTileController(),
-                  tripItem: _tripItem,
-                  photos: _photos,
-                  eventInvitation: invitations[index],
-                  onSelect: (idx) => startDrive(idx),
-                  onDownload: (idx) => saveDrive(idx),
-                  onExpandChange: (open, controller) =>
-                      expanded(index, open, controller),
-                  expanded: _expanded,
-                  onRespond: (idx, val) {
-                    if (val == 2) {
-                      _accepted.add(invitations[idx]);
-                    } else if (val == 1) {
-                      _refused.add(invitations[idx]);
-                    }
-
-                    setState(() => invitations[idx].accepted = val);
                   },
-                  index: index,
-                ),
-              ),
+                  onDismissed: (direction) {
+                    _answers[invitation.id] = 1;
+                    setState(() => invitations.remove(invitation));
+                  },
+                  // a short swipe is enough - on a wide screen 40% of it
+                  // was a long way to drag, and it sprang back
+                  dismissThresholds: const {
+                    DismissDirection.startToEnd: 0.2,
+                    DismissDirection.endToStart: 0.3,
+                  },
+                  // what each way does
+                  background: Container(
+                    color: Colors.green.shade200,
+                    alignment: Alignment.centerLeft,
+                    padding: const EdgeInsets.only(left: 20),
+                    child: const Icon(Icons.thumb_up_outlined, size: 30),
+                  ),
+                  secondaryBackground: Container(
+                    color: Colors.red.shade200,
+                    alignment: Alignment.centerRight,
+                    padding: const EdgeInsets.only(right: 20),
+                    child: const Icon(Icons.thumb_down_outlined, size: 30),
+                  ),
+                  child: GroupDriveInvitationTile(
+                    eventInvitation: invitation,
+                    onJoin: () => startDrive(invitation),
+                    onDownload: () => saveDrive(invitation),
+                    onRespond: (state) => _answer(invitation, state),
+                  ),
+                );
+              },
             ),
           ),
         ),
@@ -255,103 +223,82 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
             ),
           ),
         ),
-      Align(
-        alignment: Alignment.bottomCenter,
-        child: null, // _handleChips(),
-      )
     ]);
   }
 
-  expanded(
-      int index, bool expanded, GroupDriveInvitationTileController controller) {
-    if (expanded) {
-      try {
-        _activeController?.contract();
-      } catch (_) {
-        debugPrint('Contract() failed');
-      }
-      setState(() {
-        _openIndex = index;
-        _activeController = controller;
-        _expanded = true;
-      });
-    } else {
-      if (index == _openIndex) {
-        // closing open tile
-        setState(() {
-          _expanded = false;
-          _openIndex = null;
-          _activeController = null;
-        });
-      }
-    }
+  void setOverflows() {
+    overflowPrompts = [
+      'Show all invitations',
+      'All excluding declined',
+      'Only future invitations'
+    ];
+    overflowIcons = [
+      Icon(Icons.checklist_outlined),
+      Icon(Icons.remove_done_outlined),
+      Icon(Icons.more_time_outlined)
+    ];
+    overflowMethods = [() => _show(0), () => _show(1), () => _show(2)];
   }
 
-  Future<TripItem?> getTripItem(int index) async {
-    return getTrip(tripId: invitations[index].driveId);
-  }
-
-  setOverflows(bool expanded) {
-    overflowPrompts = expanded
-        ? ['Join trip now', 'Download trip']
-        : [
-            'Show all invitations',
-            'All excluding declined',
-            'Only future invitations'
-          ];
-    overflowIcons = expanded
-        ? [Icon(Icons.directions_car), Icon(Icons.download)]
-        : [
-            Icon(Icons.checklist_outlined),
-            Icon(Icons.remove_done_outlined),
-            Icon(Icons.more_time_outlined)
-          ];
-    overflowMethods = expanded
-        ? [_startDrive, _downloadDrive]
-        : [
-            getData1,
-            getData2,
-            getData3,
-          ];
+  /// The published trip, or null with a message if it couldn't be fetched
+  Future<MyTripItem?> _fetch(EventInvitation invitation,
+      {bool download = false}) async {
+    final MyTripItem trip =
+        await getMyTrip(invitation.driveId, download: download);
+    if (!mounted) return null;
+    if (trip.routes.isNotEmpty) return trip;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text("The trip couldn't be fetched - please try again")));
+    return null;
   }
 
   /// The trip on the map, joined to the group drive - this page is over the
   /// map on a phone, in the SideDrawer on the web
-  startDrive(int index) async {
-    MyTripItem gotTrip = await getMyTrip(invitations[index].driveId);
-    if (!mounted) return;
+  Future<void> startDrive(EventInvitation invitation) async {
+    final MyTripItem? trip = await _fetch(invitation);
+    if (trip == null || !mounted) return;
+    // (this page goes from a phone's screen as the trip opens - the dialog
+    // is on the app's own navigator)
+    final BuildContext app = Navigator.of(context, rootNavigator: true).context;
     if (!kIsWeb) Navigator.of(context).popUntil((route) => route.isFirst);
-    await openTripOnMap(gotTrip);
-    await GroupDriveService()
-        .start(groupDriveId: invitations[index].groupDriveId);
+    await openTripOnMap(trip);
+    // their car is asked for before they join, so the others can pick it out
+    // on the road
+    await GroupDriveService().start(
+        groupDriveId: invitation.groupDriveId,
+        askCar: (me) async =>
+            app.mounted && await vehicleDetailsDialog(app, me));
   }
 
-  saveDrive(int index) async {
-    MyTripItem gotTrip = await getMyTrip(invitations[index].driveId);
-    await gotTrip.savePrivate();
+  /// A copy of the trip on the map, to save as the user's own - as Published's
+  /// Download does (this saved nothing)
+  Future<void> saveDrive(EventInvitation invitation) async {
+    final MyTripItem? trip = await _fetch(invitation, download: true);
+    if (trip == null || !mounted) return;
+    if (!kIsWeb) Navigator.of(context).popUntil((route) => route.isFirst);
+    trip.uri = getUuid();
+    trip.published = false;
+    await openTripOnMap(trip);
+    CurrentTripItem().markUnsaved();
+    WidgetsBinding.instance.addPostFrameCallback((_) => MapService()
+        .messageBoxController
+        ?.message(message: Warning.tripDownloaded));
   }
 
-  _update({bool update = false}) async {
-    if (update) {
-      Map<String, dynamic> inviteResponses = {};
-      if (_accepted.isNotEmpty) {
-        List<String> oks = [];
-        for (int i = 0; i < _accepted.length; i++) {
-          oks.add(_accepted[i].id);
-        }
-        inviteResponses['accepted'] = oks;
-      }
-      if (_refused.isNotEmpty) {
-        List<String> nos = [];
-        for (int i = 0; i < _refused.length; i++) {
-          nos.add(_refused[i].id);
-        }
-        inviteResponses['refused'] = nos;
-      }
-      if (inviteResponses.isNotEmpty) {
-        await respondToInvitations(responses: inviteResponses);
+  Future<void> _update({bool update = false}) async {
+    if (update && _answers.isNotEmpty) {
+      List<String> to(int state) => [
+            for (var answer in _answers.entries)
+              if (answer.value == state) answer.key
+          ];
+      final bool sent = await respondToInvitations(
+          responses: {'accepted': to(2), 'refused': to(1)});
+      if (!sent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text("Your answer couldn't be sent - please try again")));
+        return;
       }
     }
-    setState(() => _edited = false);
+    if (mounted) setState(() => _answers.clear());
   }
 }

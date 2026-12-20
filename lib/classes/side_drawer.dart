@@ -1,3 +1,5 @@
+import '/models/email_item.dart';
+import '/services/settings_sync.dart';
 import 'dart:math';
 import 'package:drives/screens/screens.dart';
 import '../routes/my_trips.dart';
@@ -8,11 +10,12 @@ import 'package:flutter/material.dart' hide Route;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:universal_io/universal_io.dart';
 import '../constants.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import '/theme.dart';
+import '/classes/chip_shortcuts.dart';
 
 /// The Map pages SideDrawer is to allow the following data
 /// Trip details on planning and saving
@@ -101,19 +104,47 @@ class SideDrawerController {
   BottomDrawerItems get content =>
       _sideDrawerState?._content ?? BottomDrawerItems.none;
 
-  List<Widget> get screenCache => _sideDrawerState!._screenCache;
-
   bool get changed => _sideDrawerState!._changed;
 
-  bool get offerRestore => _sideDrawerState!._offerRestore;
+  /// The X at the top of a screen in the drawer - the one way back to what it
+  /// held before: it slides (or fades) away and that comes back, open or shut
+  /// as it was
+  Future<void> restore() async {
+    if (_sideDrawerState == null) {
+      MapService().baseShellController?.refillSideDrawer();
+    } else {
+      await _sideDrawerState!.restore();
+    }
+  }
+
+  /// Before the drawer's put away to bring in another screen (the overflow
+  /// menu): whether it was open, for restore()
+  void remember() => _sideDrawerState?.remember();
 
   double getWidth() {
     return _sideDrawerState?.width ?? 0;
   }
 
-  void clearCache() {
-    _sideDrawerState?.clearCache();
+  /// How much of the map the drawer leaves out, for fitting things into the
+  /// rest: its width - but none when compact (compactWebWidth), where an
+  /// open drawer covers the whole map, so the map fits the whole window for
+  /// when the drawer is put away
+  double get coverWidth {
+    _SideDrawerState? state = _sideDrawerState;
+    if (state == null || state._compact) return 0;
+    return state.width;
   }
+
+  /// Compact (compactWebWidth): the drawer covers the page, so choosing
+  /// something in it - Home's article, a trip in Favourites, a conversation -
+  /// puts it away to show the page. The page refilling the drawer doesn't
+  /// open it again: its handle does, or going to another page (newPage).
+  /// Does nothing on a wider window, where the page shows beside the drawer.
+  void stepAside() => _sideDrawerState?.stepAside();
+
+  /// A new page is showing - its drawer opens as usual again (stepAside), and
+  /// there's nothing of the last page's to go back to
+  void newPage() => _sideDrawerState?.newPage();
 
   int itemsCount() {
     return _sideDrawerState?._tiles.length ?? 0;
@@ -205,11 +236,14 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   double _mapWidth = 600;
   double _maxWidth = 400;
   double _openWidth = 200;
-  List<Widget> _screenCache = [];
   int delay = 500;
   bool refreshList = true;
 
-  bool _offerRestore = false;
+  /// What restore() goes back to, the latest last
+  final List<({BottomDrawerItems content, List drawerItems, bool open})> _back =
+      [];
+  bool? _wasOpen; // remember()
+  bool _restoring = false;
 
   final GlobalKey _animatedContainerKey = GlobalKey();
   final GlobalKey _scrollKey = GlobalKey(); // the tile open for its details
@@ -229,6 +263,29 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   bool _fixed = true; // going to start on the Home screen
   bool _visible = true;
 
+  /// A phone-sized window (compactWebWidth): the drawer opens over the whole
+  /// page, and always has its handle
+  bool get _compact => _mapWidth < compactWebWidth;
+
+  /// Compact: put away to show the page (stepAside) - open() leaves it shut
+  bool _steppedAside = false;
+
+  /// The width it opens to: the whole window when compact, or the share of
+  /// it the shell asks for (SideDrawer.width)
+  double get _openWidthNow => _compact
+      ? _mapWidth
+      : _mapWidth * (widget.width > 0 ? widget.width : 0.4);
+
+  /// Stays shut when compact and put away to show the page (stepAside)
+  bool get _keepShut => _compact && _steppedAside;
+
+  void stepAside() {
+    if (!_compact || !mounted) return;
+    _steppedAside = true;
+    delay = 500;
+    close();
+  }
+
   @override
   void initState() {
     super.initState;
@@ -236,6 +293,12 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
       widget.controller!._addState(this);
     }
     imageRepository = widget.imageRepository ?? ImageRepository();
+    // The window's width before the first build sets it, in case the drawer
+    // is opened first
+    final views = WidgetsBinding.instance.platformDispatcher.views;
+    if (views.isNotEmpty) {
+      _mapWidth = views.first.physicalSize.width / views.first.devicePixelRatio;
+    }
   }
 
   void close({bool animate = true}) {
@@ -254,12 +317,125 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
     }
   }
 
-  void clearCache() {
-    _screenCache.clear();
+  void remember() => _wasOpen = width > 0;
+
+  void newPage() {
+    _steppedAside = false;
+    _back.clear();
+    _wasOpen = null;
   }
 
+  /// Opened over something else, and left with their X (restore): the menu's
+  /// screens...
+  static const Set<BottomDrawerItems> _menuScreens = {
+    BottomDrawerItems.settings,
+    BottomDrawerItems.register,
+    BottomDrawerItems.myGroups,
+    BottomDrawerItems.groups,
+    BottomDrawerItems.clubs,
+    BottomDrawerItems.invite,
+    BottomDrawerItems.myEvents,
+    BottomDrawerItems.events,
+    BottomDrawerItems.login,
+    BottomDrawerItems.transfer,
+    BottomDrawerItems.markdownHome,
+    BottomDrawerItems.markdownShop,
+    BottomDrawerItems.emailGeneral,
+    BottomDrawerItems.emailGroup,
+    BottomDrawerItems.emailDrive,
+    BottomDrawerItems.deleteTrips,
+    BottomDrawerItems.deleteUser,
+    BottomDrawerItems.console,
+    BottomDrawerItems.feedback,
+  };
+
+  /// ...and those a chip opens over the trip, which have their X put above
+  /// them here (_closeBar), with their name if they haven't one of their own
+  static const Map<BottomDrawerItems, String> _chipScreens = {
+    BottomDrawerItems.maneuvers: 'Steps',
+    BottomDrawerItems.group: 'Group',
+    BottomDrawerItems.tripMessages: 'Group messages',
+    BottomDrawerItems.planner: '',
+  };
+
+  /// Notes what's showing, as [content] is about to take its place. From one
+  /// menu screen to another there's nothing to note: the X goes back to what
+  /// was there before the menu was used.
+  void _noteForRestore(BottomDrawerItems content) {
+    final bool over =
+        _menuScreens.contains(content) || _chipScreens.containsKey(content);
+    if (!over) {
+      _back.clear(); // the page's own content
+    } else if (!_restoring && content != _content) {
+      final int already = _back.indexWhere((was) => was.content == content);
+      if (already > -1) {
+        _back.removeRange(already, _back.length);
+      } else if (!_menuScreens.contains(_content)) {
+        _back.add((
+          content: _content,
+          drawerItems: _drawerItems ?? [],
+          open: _wasOpen ?? width > 0,
+        ));
+      }
+    }
+    _wasOpen = null;
+  }
+
+  Future<void> restore() async {
+    if (_restoring || !mounted) return;
+    _restoring = true;
+    try {
+      final was = _back.isEmpty ? null : _back.removeLast();
+      const Duration slide = Duration(milliseconds: 500);
+      if (_fixed) {
+        // Beside a page's summaries it fades, and the page fills it afresh
+        setState(() => _visible = false);
+        await Future.delayed(slide);
+        MapService().baseShellController?.refillSideDrawer();
+        await Future.delayed(const Duration(milliseconds: 100));
+        if (mounted) setState(() => _visible = true);
+      } else {
+        // Over the map it slides away, as it arrived
+        close();
+        await Future.delayed(slide);
+        if (!mounted) return;
+        if (was == null || was.content == BottomDrawerItems.none) {
+          setState(() {
+            _content = BottomDrawerItems.none;
+            _tiles = [];
+            _singleForm = false;
+            _details = null;
+          });
+          MapService().webAppBarController?.update();
+        } else {
+          // the published trip that was open opens again
+          if (was.content == BottomDrawerItems.drives) {
+            _openTripUri = MapService().openPublishedTrip;
+          }
+          await setContent(content: was.content, drawerItems: was.drawerItems);
+        }
+        if (was?.open ?? false) open(0);
+      }
+    } finally {
+      _restoring = false;
+    }
+  }
+
+  Widget _closeBar(String title) => Row(children: [
+        IconButton(
+          icon: Icon(Icons.close, color: DrivesColours.current.ink),
+          tooltip: 'Close',
+          onPressed: restore,
+        ),
+        Text(title,
+            style: TextStyle(
+                color: DrivesColours.current.ink,
+                fontSize: 20,
+                fontWeight: FontWeight.bold)),
+      ]);
+
   void changeVisibility(bool visible) {
-    width = _mapWidth * 0.4;
+    if (!_keepShut) width = _openWidthNow;
     setState(() => _visible = visible);
   }
 
@@ -280,6 +456,15 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
 
   List<Widget> _tiles = [];
 
+  /// Screens that take the whole page, wherever they're opened: the drawer
+  /// and what's beside it on blue, with no handle - their X leaves them
+  static const Set<BottomDrawerItems> _pageScreens = {
+    BottomDrawerItems.emailGeneral,
+    BottomDrawerItems.emailGroup,
+    BottomDrawerItems.emailDrive,
+  };
+  bool get _wholePage => _pageScreens.contains(_content);
+
   /// Contents that are a single full screen (a Scaffold) rather than a list
   /// of tiles. They fill the drawer - in the scrolling list a Scaffold has
   /// no height to lay out in.
@@ -292,11 +477,13 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
     BottomDrawerItems.invite,
     BottomDrawerItems.myEvents,
     BottomDrawerItems.events,
-    BottomDrawerItems.docs,
     BottomDrawerItems.login,
     BottomDrawerItems.transfer,
     BottomDrawerItems.markdownHome,
     BottomDrawerItems.markdownShop,
+    BottomDrawerItems.emailGeneral,
+    BottomDrawerItems.emailGroup,
+    BottomDrawerItems.emailDrive,
     BottomDrawerItems.messages,
     BottomDrawerItems.deleteTrips,
     BottomDrawerItems.deleteUser,
@@ -321,19 +508,22 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }) async {
     drawerItems ??= [];
     try {
-      if (content != _content) _details = null; // they were the last screen's
+      if (content != _content) {
+        _details = null; // they were the last screen's
+        // Something else to show - e.g. a menu option - so the drawer opens
+        // again, though put away to show the page (stepAside). The page
+        // refilling its own content keeps it shut.
+        _steppedAside = false;
+      }
+      _noteForRestore(content);
       _content = content;
       _openPointOfInterest = openPointOfInterest;
       _openHeader = openHeader;
       _drawerItems = drawerItems;
-      _offerRestore = false; // default state
       switch (content) {
         case BottomDrawerItems.home:
           try {
             _tiles = shredMarkdownItems('home');
-            if (ClubService().canEditPages) {
-              _screenCache = _tiles;
-            }
           } catch (e) {
             developer.log('error shredding homeItems: ${e.toString()}',
                 name: 'error');
@@ -341,108 +531,107 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
           break;
         case BottomDrawerItems.trip:
           _tiles = shredCurrentTripItemData();
-          _screenCache = _tiles;
           break;
         case BottomDrawerItems.group:
           _tiles = groupTiles(); // a group drive's participants
-          _offerRestore = true;
           break;
         case BottomDrawerItems.tripMessages:
           _tiles = tripMessageTiles();
-          _offerRestore = true;
           break;
         case BottomDrawerItems.maneuvers:
           _tiles = shredManeuvers();
-          _offerRestore = true;
           break;
         case BottomDrawerItems.planner:
           _tiles = [const PlannerPanel()];
-          _offerRestore = true;
-          break;
-        case BottomDrawerItems.tripDetails:
-          _tiles = [const TripDetailsPanel()];
-          break;
-        case BottomDrawerItems.cached:
-          _tiles = _screenCache;
           break;
         case BottomDrawerItems.drives:
           _tiles = shredTrips();
-          _screenCache = _tiles;
           break;
         case BottomDrawerItems.favourites:
           _tiles = shredFavourites();
-          _screenCache = _tiles;
           break;
         case BottomDrawerItems.settings:
           _tiles = [
-            SetupView(
-              onChange: (value) {
-                _changed = true;
-              },
+            ScreensAppBarBottom(
+              heading: 'App settings',
+              textColor: DrivesColours.current.ink,
+              // saves what's been changed, as the drawer's handle does
+              leadingButton: IconButton(
+                icon: Icon(Icons.close, color: DrivesColours.current.ink),
+                tooltip: 'Close',
+                onPressed: () {
+                  if (_changed) saveSettings();
+                  restore();
+                },
+              ),
+              content: SetupView(
+                onChange: (value) {
+                  _changed = true;
+                },
+              ),
             )
           ];
-          _offerRestore = true;
           break;
         case BottomDrawerItems.register:
           _tiles = [SignupForm()];
-          _offerRestore = true;
           break;
         case BottomDrawerItems.myGroups:
           _tiles = [GroupForm()];
-          _offerRestore = true;
           break;
         case BottomDrawerItems.groups:
           _tiles = [MyGroupsForm()];
-          _offerRestore = true;
           break;
         case BottomDrawerItems.clubs:
           _tiles = [const ClubsForm()];
-          _offerRestore = true;
           break;
         case BottomDrawerItems.invite:
           _tiles = [IntroduceForm()];
-          _offerRestore = true;
           break;
         case BottomDrawerItems.myEvents:
           _tiles = [GroupDriveForm()];
-          _offerRestore = true;
           break;
         case BottomDrawerItems.events:
           _tiles = [InvitationsScreen()];
-          _offerRestore = true;
           break;
         case BottomDrawerItems.markdownHome:
           try {
             _tiles = [
-              MarkdownForm(markdownData: {}, dataType: 'home'),
+              MarkdownForm(
+                  key: ValueKey('home'), markdownData: {}, dataType: 'home'),
             ];
           } catch (e) {
             developer.log('SideDrawer().setContent() error: ${e.toString()}',
                 name: 'error');
           }
-          _offerRestore = true;
           break;
         case BottomDrawerItems.shop:
           _tiles = shredMarkdownItems('shop');
-          if (ClubService().canEditPages) {
-            _offerRestore = true;
-            _screenCache = _tiles;
-          }
           break;
         case BottomDrawerItems.markdownShop:
           try {
             _tiles = [
-              MarkdownForm(markdownData: {}, dataType: 'shop'),
+              MarkdownForm(
+                  key: ValueKey('shop'), markdownData: {}, dataType: 'shop'),
             ];
           } catch (e) {
             developer.log('SideDrawer().setContent() error: ${e.toString()}',
                 name: 'error');
           }
-          _offerRestore = true;
           break;
-        case BottomDrawerItems.docs:
-          _tiles = [DocumentationForm()];
-          _offerRestore = true;
+        case BottomDrawerItems.emailGeneral:
+        case BottomDrawerItems.emailGroup:
+        case BottomDrawerItems.emailDrive:
+          final EmailKind kind = switch (content) {
+            BottomDrawerItems.emailGroup => EmailKind.group,
+            BottomDrawerItems.emailDrive => EmailKind.drive,
+            _ => EmailKind.general,
+          };
+          _tiles = [
+            MarkdownForm(
+                key: ValueKey(kind.dataType),
+                markdownData: {},
+                dataType: kind.dataType),
+          ];
           break;
         case BottomDrawerItems.deleteTrips:
           _tiles = [const DeleteTripsForm()];
@@ -455,7 +644,6 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
           break;
         case BottomDrawerItems.feedback:
           _tiles = [const FeedbackForm()];
-          _offerRestore = true;
           break;
         case BottomDrawerItems.transfer:
           // Built by MyTripTile - synchronising a trip with the phone
@@ -467,7 +655,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
           _tiles = [
             LoginScreen(onClose: () {
               MapService().webAppBarController?.update();
-              MapService().baseShellController?.refillSideDrawer();
+              restore();
             })
           ];
           break;
@@ -482,9 +670,7 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
       }
       // so does a page's image and message when it has nothing to show
       _singleForm = _formContents.contains(content) ||
-          (_tiles.length == 1 &&
-              (_tiles.first is PageEmptyView ||
-                  _tiles.first is MyTripsEmptyView));
+          (_tiles.length == 1 && _tiles.first is PageEmptyView);
       refreshList = true;
       // Show the new content - without this it only appeared when something
       // else rebuilt the drawer, so e.g. Home's tiles stayed on other pages
@@ -506,7 +692,8 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
     _openTripUri = uri;
     setState(() {
       _tiles = shredTrips();
-      width = _mapWidth * 0.4;
+      _steppedAside = false; // its label was tapped - show the trip
+      width = _openWidthNow;
       _visible = true;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => scrollTo(index: index));
@@ -537,21 +724,47 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   /// details to the right (like Home and Shop) - or, with no trips, the
   /// image and message filling the drawer
   List<Widget> shredFavourites() {
-    if ((_drawerItems ?? []).isEmpty) return [const MyTripsEmptyView()];
+    // No trips: a tile in place of their summaries, as Home has its welcome -
+    // the image and message are on the page
+    if ((_drawerItems ?? []).isEmpty) {
+      return [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(5),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'No saved trips yet',
+                  style: const TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.black),
+                ),
+                const Text(
+                  'saved trips are listed here',
+                  style: TextStyle(fontSize: 22, color: Colors.black),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ];
+    }
     int selected = MapService().myTripsController?.selected ?? -1;
     return [
       for (int i = 0; i < _drawerItems!.length; i++)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 10, 10, 5),
-          child: MyTripTile(
-            view: MyTripTileView.summary,
-            index: i,
-            myTripItem: _drawerItems![i],
-            selected: i == selected,
-            onSelect: () => MapService().myTripsController?.select(i),
-            onDeleteTrip: (_) {},
-            imageRepository: imageRepository,
-          ),
+        MyTripTile(
+          view: MyTripTileView.summary,
+          index: i,
+          myTripItem: _drawerItems![i],
+          selected: i == selected,
+          onSelect: () {
+            MapService().myTripsController?.select(i);
+            stepAside(); // compact: show the trip's details
+          },
+          onDeleteTrip: (_) {},
+          imageRepository: imageRepository,
         ),
     ];
   }
@@ -610,6 +823,36 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
     return;
   }
 
+  /// The shop's admin can drag its tiles up and down (Home's are always
+  /// newest first). Not for the placeholders, which aren't on the server.
+  bool get _canReorder =>
+      _content == BottomDrawerItems.shop &&
+      ClubService().canEditPages &&
+      (_drawerItems ?? []).length > 1 &&
+      _drawerItems!.every((item) => item.url.isNotEmpty);
+
+  /// A tile dragged to a new place: the items follow, the page keeps
+  /// showing the item it showed, and the server keeps the order
+  void _reorder(int oldIndex, int newIndex) {
+    if (newIndex > oldIndex) newIndex--;
+    final controller = MapService().shopController;
+    final shown = _drawerItems![controller?.index ?? 0];
+    final item = _drawerItems!.removeAt(oldIndex);
+    _drawerItems!.insert(newIndex, item);
+    setState(() => _tiles = shredMarkdownItems('shop'));
+    controller?.update({
+      'data': shown.markdown,
+      'style': shown.style,
+      'index': _drawerItems!.indexOf(shown),
+    });
+    postShopOrder([for (final i in _drawerItems!) i.url]).then((saved) {
+      if (!saved && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text("The shop's order couldn't be saved")));
+      }
+    });
+  }
+
   List<Widget> shredMarkdownItems(String type) {
     List<Widget> tiles = [];
     final controller;
@@ -623,19 +866,20 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
       return [
         type == 'home'
             ? const PageEmptyView(
-                image: 'assets/images/meeting.png',
+                icon: Icons.home_outlined,
+                heading: 'Welcome to Drives',
                 lines: [
-                  'Welcome to Drives - there is always somewhere to go.',
-                  'News about Drives, and articles about great trips, will appear here.',
-                  'Use Explore to plan a trip, or see the trips other drivers have Published.',
+                  'News and articles about great trips will appear here.',
+                  'Use Explore to plan a trip, or see the trips other drivers '
+                      'have Published.',
                 ],
               )
             : const PageEmptyView(
-                image: 'assets/images/MobileMarketing.png',
+                icon: Icons.storefront_outlined,
+                heading: 'No offers just now',
                 lines: [
-                  'There are no offers in the shop just now.',
-                  "The shop is where businesses, clubs and events for motorists offer things that'll make your trips even better.",
-                  'Please check back soon.',
+                  'Offers from businesses, clubs and motoring events will '
+                      'appear here.',
                 ],
               ),
       ];
@@ -643,68 +887,80 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
 
     for (int i = 0; i < _drawerItems!.length; i++) {
       tiles.add(
-        Padding(
-          padding: EdgeInsets.fromLTRB(10, 10, 10, 5),
-          child: Card(
-            elevation: 5,
-            child: Padding(
-              padding: EdgeInsetsGeometry.fromLTRB(5, 5, 5, 5),
-              child: Row(children: [
-                Expanded(
-                  flex: 11,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _drawerItems![i].heading,
-                        style: TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.black),
-                      ),
-                      Text(
-                        _drawerItems![i].subheading,
-                        style: TextStyle(fontSize: 22, color: Colors.black),
-                      ),
-                      Text(
-                        _drawerItems![i].author,
-                        style: TextStyle(fontSize: 16, color: Colors.black),
-                      ),
-                      Text(
-                        _drawerItems![i].added,
-                        style: TextStyle(fontSize: 16, color: Colors.black),
-                      ),
-                    ],
-                  ),
+        Card(
+          child: Padding(
+            padding: EdgeInsetsGeometry.fromLTRB(5, 5, 5, 5),
+            child: Row(children: [
+              Expanded(
+                flex: 11,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _drawerItems![i].heading,
+                      style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.black),
+                    ),
+                    Text(
+                      _drawerItems![i].subheading,
+                      style: TextStyle(fontSize: 22, color: Colors.black),
+                    ),
+                    Text(
+                      _drawerItems![i].author,
+                      style: TextStyle(fontSize: 16, color: Colors.black),
+                    ),
+                    Text(
+                      _drawerItems![i].added,
+                      style: TextStyle(fontSize: 16, color: Colors.black),
+                    ),
+                  ],
                 ),
-                Expanded(
-                  flex: 1,
-                  child: Column(
-                    children: [
-                      SizedBox(),
-                      IconButton(
-                        onPressed: () => setState(
-                          () => controller!.update(
+              ),
+              Expanded(
+                flex: 1,
+                child: Column(
+                  children: [
+                    SizedBox(),
+                    IconButton(
+                      onPressed: () {
+                        // the tiles are built once, so they're built again
+                        // for the arrow to show which one is open
+                        setState(() {
+                          controller!.update(
                             {
                               'data': _drawerItems![i].markdown,
                               'style': _drawerItems![i].style,
                               'index': i,
                             },
-                          ),
-                        ),
-                        icon: Icon(
-                          Icons.arrow_circle_right_outlined,
-                          size: 40,
-                          color: controller!.index == i
-                              ? Colors.blue
-                              : Colors.black,
+                          );
+                          _tiles = shredMarkdownItems(type);
+                        });
+                        stepAside(); // compact: show the article
+                      },
+                      icon: Icon(
+                        Icons.arrow_circle_right_outlined,
+                        size: 40,
+                        color:
+                            controller!.index == i ? Colors.blue : Colors.black,
+                      ),
+                    ),
+                    // the shop's admin drags the tiles into the order
+                    // the shop shows them in
+                    if (_canReorder)
+                      ReorderableDragStartListener(
+                        index: i,
+                        child: const MouseRegion(
+                          cursor: SystemMouseCursors.grab,
+                          child: Icon(Icons.drag_handle,
+                              size: 30, color: Colors.black54),
                         ),
                       ),
-                    ],
-                  ),
+                  ],
                 ),
-              ]),
-            ),
+              ),
+            ]),
           ),
         ),
       );
@@ -752,12 +1008,15 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   }
 
   void open(newWidth) async {
-    newWidth = 0.4;
+    // Compact and put away to show the page: the page refilling the drawer
+    // mustn't open it over what was chosen (stepAside)
+    if (_keepShut) return;
+    newWidth = _openWidthNow;
     _visible = true;
     bool changed = newWidth != width; //  false;
     try {
       delay = 500;
-      width = _mapWidth * newWidth;
+      width = newWidth;
     } catch (e) {
       developer.log('Error side_drawer.open(): ${e.toString()}', name: 'error');
     }
@@ -813,8 +1072,12 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
   Widget build(BuildContext context) {
     double dividerWidth = 35;
     _mapWidth = MediaQuery.of(context).size.width;
-    _maxWidth = _mapWidth * widget.maxWidth;
-    _openWidth = _mapWidth * widget.width;
+    // Compact (a phone): it opens over the whole page
+    _maxWidth = _compact ? _mapWidth : _mapWidth * widget.maxWidth;
+    _openWidth = _openWidthNow;
+    // Compact: the handle even beside a page's summaries (fixed), to put
+    // the drawer away and see the page
+    bool handle = (!_fixed && !_wholePage) || _compact;
     // Below the WebAppBar - the whole window height cut off the bottom of
     // the drawer, e.g. a form's buttons - and above the StatusBar
     double mapHeight = MediaQuery.of(context).size.height -
@@ -828,55 +1091,96 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
     /// causes problems with the focus calling the keyboard. It is only set when the controller.refresh()
     /// or controller.setContent() are called.
 
-    double leftPadding = _fixed ? 10 : 0;
+    double leftPadding = (_fixed || _wholePage) && !_compact ? 10 : 0;
     return FocusScope(
       child: Align(
         alignment: Alignment.bottomLeft,
-        child: Padding(
-          padding:
-              EdgeInsetsGeometry.fromLTRB(leftPadding, 0, 0, widget.bottom),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              AnimatedContainer(
-                alignment: AlignmentDirectional(0, 0),
-                key: _animatedContainerKey,
-                duration: Duration(milliseconds: delay),
-                curve: Curves.easeOut, // fastOutSlowIn,
-                width: width >= dividerWidth ? width - dividerWidth : 0,
-                height: mapHeight,
-                onEnd: () async {
-                  if (widget.onOpened != null) {
-                    widget.onOpened!(width > 10);
-                  }
-                },
-                child: PointerInterceptor(
-                  child: AnimatedOpacity(
-                    opacity: _visible ? 1.0 : 0.0,
-                    duration: const Duration(milliseconds: 500),
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(0, 1, 0, 1),
-                      child: Container(
-                        width: width > dividerWidth ? width - dividerWidth : 0,
-                        child: Card(
-                          elevation: 7,
-                          shadowColor: const Color.fromARGB(255, 99, 98, 98),
-                          // a full-drawer image keeps the rounded corners
-                          clipBehavior: Clip.antiAlias,
-                          child: SingleChildScrollView(
-                            physics: NeverScrollableScrollPhysics(),
-                            child: Container(
-                              width: width,
-                              height: mapHeight,
-                              color: DrivesColours.current.panel,
-                              child: _singleForm && _tiles.isNotEmpty
-                                  ? _tiles.first
-                                  : ScrollablePositionedList.builder(
-                                      itemScrollController:
-                                          _itemScrollController,
-                                      itemCount: _tiles.length,
-                                      itemBuilder: (navContext, index) =>
-                                          _tiles[index]),
+        // nothing painted (nor catching the mouse) unless it's a whole page
+        child: CustomPaint(
+          painter: _wholePage && width > 10 ? const _Backdrop() : null,
+          child: Padding(
+            padding:
+                EdgeInsetsGeometry.fromLTRB(leftPadding, 0, 0, widget.bottom),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AnimatedContainer(
+                  alignment: AlignmentDirectional(0, 0),
+                  key: _animatedContainerKey,
+                  duration: Duration(milliseconds: delay),
+                  curve: Curves.easeOut, // fastOutSlowIn,
+                  width: width >= dividerWidth ? width - dividerWidth : 0,
+                  height: mapHeight,
+                  onEnd: () async {
+                    if (widget.onOpened != null) {
+                      widget.onOpened!(width > 10);
+                    }
+                  },
+                  // put away, its chips' keys are off
+                  child: ShortcutsScope(
+                    enabled: width > dividerWidth,
+                    child: PointerInterceptor(
+                      child: AnimatedOpacity(
+                        opacity: _visible ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 500),
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(0, 1, 0, 1),
+                          child: Container(
+                            width:
+                                width > dividerWidth ? width - dividerWidth : 0,
+                            child: Card(
+                              margin: const EdgeInsets.all(4),
+                              elevation: 7,
+                              shadowColor:
+                                  const Color.fromARGB(255, 99, 98, 98),
+                              // a full-drawer image keeps the rounded corners
+                              clipBehavior: Clip.antiAlias,
+                              child: SingleChildScrollView(
+                                physics: NeverScrollableScrollPhysics(),
+                                child: Container(
+                                  width: width,
+                                  height: mapHeight,
+                                  color: DrivesColours.current.panel,
+                                  child: _chipScreens.containsKey(_content)
+                                      ? Column(children: [
+                                          _closeBar(_chipScreens[_content]!),
+                                          Expanded(
+                                              child: ScrollablePositionedList
+                                                  .builder(
+                                                      itemScrollController:
+                                                          _itemScrollController,
+                                                      itemCount: _tiles.length,
+                                                      itemBuilder:
+                                                          (navContext, index) =>
+                                                              _tiles[index])),
+                                        ])
+                                      : _singleForm && _tiles.isNotEmpty
+                                          ? _tiles.first
+                                          : _canReorder
+                                              ? ReorderableListView.builder(
+                                                  buildDefaultDragHandles:
+                                                      false,
+                                                  itemCount: _tiles.length,
+                                                  onReorder: _reorder,
+                                                  itemBuilder: (navContext,
+                                                          index) =>
+                                                      KeyedSubtree(
+                                                          key: ValueKey(
+                                                              _drawerItems![
+                                                                      index]
+                                                                  .url),
+                                                          child: _tiles[index]),
+                                                )
+                                              : ScrollablePositionedList
+                                                  .builder(
+                                                      itemScrollController:
+                                                          _itemScrollController,
+                                                      itemCount: _tiles.length,
+                                                      itemBuilder:
+                                                          (navContext, index) =>
+                                                              _tiles[index]),
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -884,81 +1188,95 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
                     ),
                   ),
                 ),
-              ),
-              if (!_fixed) ...[
-                GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  child: AbsorbPointer(
-                    child: Container(
-                      color: const Color.fromARGB(30, 71, 71, 71),
-                      width: dividerWidth,
-                      height: mapHeight,
-                      child: Padding(
-                        padding: EdgeInsetsGeometry.fromLTRB(0, 0, 0, 0),
-                        // Points the way the drawer will go - right to open,
-                        // left to close. It follows the width, so it can't
-                        // get out of step however the drawer was moved.
-                        child: AnimatedRotation(
-                          turns: width > 20 ? 0.5 : 0,
-                          duration: const Duration(milliseconds: 300),
-                          child: Icon(
-                            Icons.arrow_circle_right_outlined,
-                            size: dividerWidth,
-                            color: DrivesColours.current.brand,
+                if (handle) ...[
+                  GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    child: AbsorbPointer(
+                      child: Container(
+                        color: const Color.fromARGB(30, 71, 71, 71),
+                        width: dividerWidth,
+                        height: mapHeight,
+                        child: Padding(
+                          padding: EdgeInsetsGeometry.fromLTRB(0, 0, 0, 0),
+                          // Points the way the drawer will go - right to open,
+                          // left to close. It follows the width, so it can't
+                          // get out of step however the drawer was moved.
+                          child: AnimatedRotation(
+                            turns: width > 20 ? 0.5 : 0,
+                            duration: const Duration(milliseconds: 300),
+                            child: Icon(
+                              Icons.arrow_circle_right_outlined,
+                              size: dividerWidth,
+                              color: DrivesColours.current.brand,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    onTap: () {
+                      setContentSide();
+                      _pointOfInterestController.dismissKeyboard();
+                      delay = 500;
+                      if (widget.onOpened != null) {
+                        widget.onOpened!(width > 10);
+                      }
+                      // Opened by hand - it stays open as the page refills it
+                      if (width <= 10) _steppedAside = false;
+                      setState(() => width = width > 10 ? 0 : _openWidth);
+                      // The chips move clear of the drawer
+                      MapService().createTripStackController?.refresh();
+                    },
+                    onHorizontalDragEnd: (_) =>
+                        MapService().createTripStackController?.refresh(),
+                    onHorizontalDragUpdate: (DragUpdateDetails details) {
+                      if (delay > 1) setContentSide();
+                      if (details.delta.dx > 0) _steppedAside = false;
+                      setState(() {
+                        delay = 1;
+                        width = width + details.delta.dx < _maxWidth
+                            ? width + details.delta.dx
+                            : _maxWidth;
+                        if (widget.onChangeWidth != null) {
+                          widget.onChangeWidth!(width);
+                        }
+                      });
+                    },
+                  ),
+                ],
+                // The drawer screen's details, over the page to the right
+                if ((_details != null || _wholePage) && width > 10)
+                  Expanded(
+                    child: PointerInterceptor(
+                      child: Container(
+                        height: mapHeight,
+                        color: Colors.blue,
+                        padding: const EdgeInsets.fromLTRB(10, 1, 10, 1),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Container(
+                            color: DrivesColours.current.panel,
+                            child: _details,
                           ),
                         ),
                       ),
                     ),
                   ),
-                  onTap: () {
-                    setContentSide();
-                    _pointOfInterestController.dismissKeyboard();
-                    delay = 500;
-                    if (widget.onOpened != null) {
-                      widget.onOpened!(width > 10);
-                    }
-                    setState(() => width = width > 10 ? 0 : _openWidth);
-                    // The chips move clear of the drawer
-                    MapService().createTripStackController?.refresh();
-                  },
-                  onHorizontalDragEnd: (_) =>
-                      MapService().createTripStackController?.refresh(),
-                  onHorizontalDragUpdate: (DragUpdateDetails details) {
-                    if (delay > 1) setContentSide();
-                    setState(() {
-                      delay = 1;
-                      width = width + details.delta.dx < _maxWidth
-                          ? width + details.delta.dx
-                          : _maxWidth;
-                      if (widget.onChangeWidth != null) {
-                        widget.onChangeWidth!(width);
-                      }
-                    });
-                  },
-                ),
               ],
-              // The drawer screen's details, over the page to the right
-              if (_details != null && width > 10)
-                Expanded(
-                  child: PointerInterceptor(
-                    child: Container(
-                      height: mapHeight,
-                      color: Colors.blue,
-                      padding: const EdgeInsets.fromLTRB(10, 1, 10, 1),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: Container(
-                          color: DrivesColours.current.panel,
-                          child: _details,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+class _Backdrop extends CustomPainter {
+  const _Backdrop();
+
+  @override
+  void paint(Canvas canvas, Size size) =>
+      canvas.drawRect(Offset.zero & size, Paint()..color = Colors.blue);
+
+  @override
+  bool shouldRepaint(_Backdrop oldDelegate) => false;
 }

@@ -1,7 +1,7 @@
 // https://stackoverflow.com/questions/63781518/flutter-how-to-use-animated-icon-in-the-appbar-i-want-to-use-this-animated-ic
 // https://api.flutter.dev/flutter/material/AnimatedIcons-class.html
 import 'package:flutter/material.dart';
-import '/models/models.dart';
+import '/services/unread_service.dart';
 
 class LeadingWidgetController {
   _LeadingWidgetState? _leadingWidgetState;
@@ -138,31 +138,35 @@ class _LeadingWidgetState extends State<LeadingWidget>
             ),
           ),
         ),
-        if (Setup().tripCount > 0 && _widgetId == 0) //  showBadge)
+        // someone has invited the user to an event: the drawer has it
+        if (_widgetId == 0)
           Positioned(
             left: 25,
             top: 5,
-            child: Container(
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                color: const Color(0xFFB32318),
-                shape: BoxShape.circle,
-              ),
-              constraints: BoxConstraints(
-                minWidth: 16 + ((Setup().tripCount / ~10) * 8),
-                minHeight: 16 + ((Setup().tripCount / ~10) * 8),
-              ),
-              child: Text(
-                '${Setup().tripCount}',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.bold,
-                ),
-                textAlign: TextAlign.center,
-              ),
+            child: ValueListenableBuilder<int>(
+              valueListenable: UnreadMessages.invitations,
+              builder: (context, invitations, _) => invitations == 0
+                  ? const SizedBox.shrink()
+                  : Container(
+                      padding: const EdgeInsets.all(2),
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFB32318),
+                        shape: BoxShape.circle,
+                      ),
+                      constraints:
+                          const BoxConstraints(minWidth: 18, minHeight: 18),
+                      child: Text(
+                        '$invitations',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
             ),
-          )
+          ),
       ],
     );
   }

@@ -1,5 +1,11 @@
-import 'dart:developer' as developer;
+import 'dart:async';
+import 'package:flutter/services.dart';
+import '/helpers/log.dart' as developer;
 import 'dart:math';
+import 'dart:typed_data';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
+import '/classes/in_app_notice.dart';
 import 'package:socket_io_client/socket_io_client.dart' as sio;
 import '/classes/classes.dart';
 import '/models/other_models.dart';
@@ -24,24 +30,78 @@ class GroupDriveService {
 
   sio.Socket? _socket;
 
+  /// Whether this user leads the drive - they organised it. Only the leader
+  /// chooses whose cars are tracked on the map (FollowerTile)
+  bool leading = false;
+
   /// This user's car, from their invitation
   Follower? me;
 
-  /// Messages that arrived while the Messages drawer wasn't showing
-  int unread = 0;
+  /// Messages that arrived while the Messages drawer wasn't showing - on the
+  /// Messages chip
+  final ValueNotifier<int> unreadMessages = ValueNotifier(0);
+  int get unread => unreadMessages.value;
+  set unread(int count) => unreadMessages.value = count;
 
   DateTime _lastSent = DateTime(2000);
+
+  /// The latest message from someone else, shown under the directions while
+  /// following (GroupMessageBanner) - a driver can't open the drawer for it
+  final ValueNotifier<TripMessage?> arrived = ValueNotifier(null);
+  Timer? _arrivedTimer;
+
+  /// How long a message that arrives stays on the screen
+  static const Duration messageShownFor = Duration(seconds: 30);
+
+  void _show(TripMessage message) {
+    final CurrentTripItem trip = CurrentTripItem();
+    if (trip.tripState == TripState.following &&
+        trip.maneuvers.isNotEmpty &&
+        NavigationService().page == 2) {
+      arrived.value = message;
+      HapticFeedback.vibrate();
+      _arrivedTimer?.cancel();
+      _arrivedTimer = Timer(messageShownFor, dismissMessage);
+    } else {
+      InAppNotice.show('${message.sender}: ${message.message}',
+          showFor: messageShownFor);
+    }
+  }
+
+  void dismissMessage() {
+    _arrivedTimer?.cancel();
+    arrived.value = null;
+  }
+
+  /// Walkie-talkie: not played while muted
+  final ValueNotifier<bool> muted = ValueNotifier(false);
+
+  // clips waiting to be heard - one at a time
+  final List<({Uint8List audio, String who})> _toHear = [];
+  bool _playing = false;
+  AudioPlayer? _player;
 
   bool get active => CurrentTripItem().groupDriveId.isNotEmpty;
 
   /// Joins the group drive [groupDriveId] - its trip already loaded.
-  Future<void> start({required String groupDriveId}) async {
+  /// [askCar] is given this user's car to confirm or fill in before they join
+  /// - false stops them joining.
+  Future<bool> start(
+      {required String groupDriveId,
+      bool leading = false,
+      Future<bool> Function(Follower me)? askCar}) async {
     stop();
+    this.leading = leading;
     CurrentTripItem().groupDriveId = groupDriveId;
     CurrentTripItem().tripMessages.clear();
     unread = 0;
     await _loadParticipants();
+    if (askCar != null && !await askCar(me!)) {
+      stop();
+      return false;
+    }
     _connect();
+    return true;
   }
 
   /// Leaves the group drive
@@ -56,7 +116,11 @@ class GroupDriveService {
     }
     CurrentTripItem().groupDriveId = '';
     CurrentTripItem().followers = [];
+    dismissMessage();
+    _toHear.clear();
+    _player?.stop();
     me = null;
+    leading = false;
     _redraw();
   }
 
@@ -105,6 +169,7 @@ class GroupDriveService {
     _socket!.onConnectError(
         (e) => developer.log('Group drive connect error: $e', name: 'error'));
     _socket!.on('message_from_trip', (data) => _received(data));
+    _socket!.on('voice_from_trip', (data) => _heard(data));
     _socket!.connect();
   }
 
@@ -139,13 +204,78 @@ class GroupDriveService {
 
   /// A message to everyone in the group drive
   void sendMessage(String message) {
-    if (message.trim().isEmpty || !(_socket?.connected ?? false)) return;
+    if (message.trim().isEmpty) return;
+    if (!(_socket?.connected ?? false)) {
+      InAppNotice.show("Not connected - your message wasn't sent");
+      return;
+    }
+    InAppNotice.show('Sent: ${message.trim()}',
+        showFor: const Duration(seconds: 3));
     Point position = CurrentTripItem().tripValues.position;
     _socket!.emit('trip_message', {
       'message': message.trim(),
       'lat': position.y.toDouble(),
       'lng': position.x.toDouble(),
     });
+  }
+
+  /// A walkie-talkie clip to everyone on the drive, or to one of them
+  /// ([to] their email). Says when nobody could hear it.
+  void sendVoice(Uint8List audio, {String to = ''}) {
+    if (!(_socket?.connected ?? false)) {
+      InAppNotice.show("Not connected - your message wasn't sent");
+      return;
+    }
+    _socket!.emitWithAck('trip_voice', {'audio': audio, 'to': to},
+        ack: (reply) {
+      if (reply is Map && reply['sent'] != true) {
+        InAppNotice.show(to.isEmpty
+            ? 'Nobody else has joined the drive to hear that'
+            : "They aren't on the drive just now");
+      }
+    });
+  }
+
+  void _heard(dynamic data) {
+    try {
+      if (muted.value) return;
+      dynamic audio = data['audio'];
+      Uint8List bytes = audio is Uint8List
+          ? audio
+          : audio is ByteBuffer
+              ? audio.asUint8List()
+              : Uint8List.fromList(List<int>.from(audio));
+      _toHear.add((
+        audio: bytes,
+        who: '${data['sender']}'
+            '${data['private'] == true ? ' (to you only)' : ''}'
+      ));
+      _playNext();
+    } catch (e) {
+      developer.log('Error with a voice message: ${e.toString()}',
+          name: 'error');
+    }
+  }
+
+  /// Plays what's waiting, one after another, saying who it is
+  Future<void> _playNext() async {
+    if (_playing) return;
+    _playing = true;
+    while (_toHear.isNotEmpty) {
+      final clip = _toHear.removeAt(0);
+      try {
+        _player ??= AudioPlayer();
+        InAppNotice.show('${clip.who} is talking');
+        final Future<void> finished = _player!.onPlayerComplete.first
+            .timeout(const Duration(seconds: 35), onTimeout: () {});
+        await _player!.play(BytesSource(clip.audio, mimeType: 'audio/wav'));
+        await finished;
+      } catch (e) {
+        developer.log('Error playing a voice message: ${e.toString()}',
+            name: 'error');
+      }
+    }
+    _playing = false;
   }
 
   /// A join (type 's'), a position (type 'p', no message) or a message -
@@ -165,7 +295,10 @@ class GroupDriveService {
         tripMessage.carColour = follower?.carColour ?? '';
         tripMessage.registration = follower?.registration ?? '';
         CurrentTripItem().tripMessages.add(tripMessage);
-        if (!mine) unread++;
+        if (!mine) {
+          unread++;
+          _show(tripMessage);
+        }
         _refreshDrawer(BottomDrawerItems.tripMessages);
       }
     } catch (e) {
@@ -214,6 +347,10 @@ class GroupDriveService {
     }
   }
 
+  /// A car's track box changed - the map follows without waiting for it to
+  /// move
+  void trackingChanged() => _redraw();
+
   void _redraw() {
     if (MapService().controller == null) return;
     MapService().updateMapGeoJson(mapUpdates: MapUpdates.followers);
@@ -224,14 +361,16 @@ class GroupDriveService {
     if (MapService().sideDrawerController?.content == content) {
       MapService().sideDrawerController?.setContent(
           content: content,
-          drawerItems:
-              content == BottomDrawerItems.group ? CurrentTripItem().followers : null);
+          drawerItems: content == BottomDrawerItems.group
+              ? CurrentTripItem().followers
+              : null);
     }
     if (MapService().bottomDrawerController?.content == content) {
       MapService().bottomDrawerController?.setContent(
           content: content,
-          drawerItems:
-              content == BottomDrawerItems.group ? CurrentTripItem().followers : null,
+          drawerItems: content == BottomDrawerItems.group
+              ? CurrentTripItem().followers
+              : null,
           open: false);
     }
   }

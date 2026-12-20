@@ -1,4 +1,4 @@
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
@@ -19,6 +19,10 @@ class ShopController {
   }
 
   bool get isAttached => _shopState != null;
+
+  /// The id the server has for the item shown - '' for the welcome, which
+  /// isn't on the server yet
+  String get currentUri => _shopState!.currentUri;
 
   void update(Map<String, dynamic> data) {
     if (isAttached) {
@@ -41,6 +45,11 @@ class ShopController {
   /// The pages shown changed - logging in or out, or joining or leaving a
   /// club (ClubService)
   void reload() => _shopState?.reload();
+
+  /// An item was published from the editor: the page's items are fetched
+  /// again, so returning to the page shows it as published
+  Future<void> refreshItems({String? select}) async =>
+      await _shopState?.refreshItems(select: select);
 }
 
 class Shop extends StatefulWidget {
@@ -115,7 +124,7 @@ class _ShopState extends State<Shop> {
       for (int i = 0; i < items.length; i++) {
         shopItems.add(ShopItem.fromMap(map: items[i]));
       }
-      _backdrop = shopItems.isEmpty ? _placeholderImage : null;
+      _notice = shopItems.isEmpty;
       _published = shopItems.isNotEmpty;
       if (shopItems.isNotEmpty) {
         mdData = shopItems[0].markdown;
@@ -136,7 +145,7 @@ class _ShopState extends State<Shop> {
       developer.log('Error Shop()_getShopData() : ${e.toString()}',
           name: 'error');
       mdData = _unreachable;
-      _backdrop = _placeholderImage;
+      _notice = true;
       // a tile in the drawer too, rather than "no offers"
       shopItems = [
         ShopItem(
@@ -151,10 +160,9 @@ class _ShopState extends State<Shop> {
 
   String mdData = '';
 
-  /// The image behind the page while it has nothing published to show - the
-  /// welcome, or can't reach Drives
-  String? _backdrop;
-  static const String _placeholderImage = 'assets/images/MobileMarketing.png';
+  /// Nothing published to show - the page has words of its own (the welcome,
+  /// no offers, or can't reach Drives), shown on a card under an icon
+  bool _notice = false;
 
   /// The server couldn't be reached - so the page says so, rather than
   /// staying blank
@@ -233,27 +241,53 @@ main() {
       try {
         _styleSheet = MdStyleSheet.fromJson(json: item.style);
       } catch (_) {}
-      _backdrop = _published ? null : _placeholderImage;
+      _notice = !_published;
     });
   }
 
   /// Whether what's shown came from the server (not no offers or can't
-  /// reach Drives, which have the picture behind them)
+  /// reach Drives, which are on a card)
   bool _published = false;
+
+  String get currentUri => shopItems.isEmpty
+      ? ''
+      : shopItems[_index.clamp(0, shopItems.length - 1)].url;
+
+  /// The drawer's arrow sends the item's style as published (a map); the
+  /// editor sends a stylesheet
+  MdStyleSheet _asStyleSheet(dynamic style) => style is MdStyleSheet
+      ? style
+      : style is Map<String, dynamic>
+          ? MdStyleSheet.fromJson(json: style)
+          : _styleSheet;
 
   void updateData(Map<String, dynamic> data) {
     try {
       setState(() {
         _index = data['index'] ?? _index;
         mdData = data['data'] ?? '';
-        _backdrop = null; // what's being written, as it'll be published
-        _styleSheet = data['style'] ?? _styleSheet;
+        _notice = false; // what's being written, as it'll be published
+        _styleSheet = _asStyleSheet(data['style']);
         _images = data['images'] ?? _images;
       });
     } catch (e) {
       developer.log('Shop().updateData() error: ${e.toString()}',
           name: 'error');
     }
+  }
+
+  /// Fetches the items again without touching the page or the drawer (the
+  /// editor may be open there) - the item being shown stays selected
+  Future<void> refreshItems({String? select}) async {
+    final String shown = select ?? currentUri;
+    final List<Map<String, dynamic>> maps =
+        await getMarkdownItems(type: 'shop');
+    if (!mounted || maps.isEmpty) return;
+    final fresh = [for (final map in maps) ShopItem.fromMap(map: map)];
+    final int at = fresh.indexWhere((item) => item.url == shown);
+    shopItems = fresh;
+    _published = true;
+    _index = at < 0 ? 0 : at;
   }
 
   Future<void> reload() async {
@@ -267,14 +301,13 @@ main() {
   }
 
   Widget _getPortraitBody() {
-    double leftPadding =
-        MediaQuery.of(context).size.width * (kIsWeb ? 0.38 : 0);
+    double leftPadding = kIsWeb ? webPageLeft(context) : 0;
     return _page(leftPadding);
   }
 
   Widget _page(double leftPadding) {
     Widget page = MarkdownBody(
-      data: mdData,
+      data: tidyMarkdown(mdData),
       extensionSet: md.ExtensionSet.gitHubFlavored,
       builders: {
         /// shortcode is the parser name in ShortcodeSyntax()
@@ -283,9 +316,8 @@ main() {
       inlineSyntaxes: [ShortcodeSyntax()],
       imageBuilder: (Uri uri, String? title, String? alt) =>
           imageBuilder(uri, title, alt),
-      styleSheet: _backdrop == null
-          ? _styleSheet.markdownStyleSheet
-          : onImageStyleSheet(context),
+      styleSheet:
+          _notice ? noticeStyleSheet(context) : _styleSheet.markdownStyleSheet,
     );
     return Padding(
       padding: EdgeInsets.fromLTRB(leftPadding + 10, 5, 10, 5), //   all(8.0),
@@ -293,16 +325,16 @@ main() {
         borderRadius: BorderRadiusGeometry.all(Radius.circular(10.0)),
         child: Container(
           color: DrivesColours.current.panel,
-          child: _backdrop == null
-              ? Padding(
-                  // a margin from the drawer, as on the backdrop
+          child: _notice
+              ? PageNotice(
+                  icon: mdData == _unreachable
+                      ? Icons.cloud_off_outlined
+                      : Icons.storefront_outlined,
+                  child: page)
+              : Padding(
+                  // a margin from the drawer
                   padding: const EdgeInsets.fromLTRB(20, 10, 20, 5),
                   child: SingleChildScrollView(child: page),
-                )
-              : ImageBackdrop(
-                  image: _backdrop!,
-                  child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(20), child: page),
                 ),
         ),
       ),

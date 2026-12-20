@@ -1,30 +1,22 @@
+import '/classes/send_email_dialog.dart';
+import '/models/email_item.dart';
 import 'package:drives/routes/create_trip.dart';
 import 'package:drives/routes/home.dart';
 import 'package:flutter/material.dart';
 import 'package:pointer_interceptor/pointer_interceptor.dart';
 import '../models/models.dart';
 import '../services/services.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'classes.dart';
 import '../constants.dart';
-import '/theme.dart';
+import '../services/website.dart';
+import '../helpers/version_helpers.dart';
 
 /// There is a bit of a design inconsistency between the way the Web app and mobile app does. In the
 /// mobile app all six screens are separate routes, so the bottom nav does a simple route load for each.
 /// In the Web app Published, Explore, Favourites, Shop and Messages are all the single Explore Route
 /// with the Published, Favourites, Shop and Messages being injected into the SideDrawer where they can
 /// keep their Mobile aspect ratio.
-
-const List<String> pageHeadings = [
-  'Home - MotaTek Drives plan your next adventure.',
-  'Published -  load a trip from the Drives community.',
-  'Explore - plan a new adventure.',
-  "Favourites - your personal store of trips you've enjoyed",
-  "Shop - check out the offers that'll make your trips even better",
-  "Messages - keep in touch with the Drives community.",
-];
-
-enum SampleItem { itemOne, itemTwo, itemThree }
 
 class WebAppBarController {
   _WebAppBarState? _webAppBarState;
@@ -55,12 +47,6 @@ class WebAppBarController {
     }
   }
 
-  void setActionPrompt(String prompt) {
-    if (isAttached) {
-      _webAppBarState!.setActionMessage(prompt);
-    }
-  }
-
   int get buttonIndex => _webAppBarState!._selected;
 }
 
@@ -73,12 +59,9 @@ class WebAppBar extends StatefulWidget implements PreferredSizeWidget {
   final SideDrawerController? sideDrawerController;
   final StatusBarController? statusBarController;
   final HomeController? homeController;
-  Function(int)? onMenuTap;
   final Function(int)? onSelect;
 
-  int initialValue;
-  int selected;
-  int value;
+  final int selected;
 
   WebAppBar({
     super.key,
@@ -89,47 +72,57 @@ class WebAppBar extends StatefulWidget implements PreferredSizeWidget {
     this.sideDrawerController,
     this.statusBarController,
     this.homeController,
-    this.initialValue = 0,
     this.selected = 0,
-    this.value = 0,
-    this.onMenuTap,
     this.onSelect,
   });
 
   @override
   State<WebAppBar> createState() => _WebAppBarState();
 
+  /// One row, as the website's menu bar - and the line under it
+  static const double barHeight = 64;
+
   /// PreferredSize interface must have the following
   @override
-  Size get preferredSize => const Size.fromHeight(kToolbarHeight + 65);
+  Size get preferredSize => const Size.fromHeight(barHeight + 1);
 }
 
 class _WebAppBarState extends State<WebAppBar> {
-  late int initialValue;
+  String _version = '';
+
   late int _selected;
-  late int value;
-  String _actionMessage = '';
   bool _showControls = false;
   bool _menuExists = false;
   final GlobalKey _menuButtonKey = GlobalKey();
-  final GlobalKey _menuItemKey = GlobalKey();
+
+  /// Narrower than this the six page links don't fit, so there's one button
+  /// with a menu of them
+  static const double _linksWidth = 1080;
+
+  /// Narrower than this the link to the website is in the overflow menu
+  static const double _websiteLinkWidth = 1220;
+
+  /// The website's menu bar colours (modern.css)
+  static const Color _ink = Color(0xFF0F172A); // --ink
+  static const Color _text = Color(0xFF334155); // --text
+  static const Color _muted = Color(0xFF64748B); // --muted
+  static const Color _line = Color(0xFFE2E8F0); // --line
+  static const Color _linkInk = Color(0xFF1565C0); // --brand
+  static const Color _linkTint = Color(0xFFEAF3FD); // --brand-tint
+  static const Color _accent = Color(0xFFFF9800); // --accent, the main button
 
   @override
   void initState() {
     super.initState();
+    versionLine().then((version) => _version = version);
     if (widget.appBarController != null) {
       widget.appBarController!._addState(this);
     }
-    initialValue = widget.initialValue;
     _selected = widget.selected;
   }
 
   void changeButton(int value) {
     setState(() => _selected = value);
-  }
-
-  void setHeading(String heading) {
-    setState(() => heading = heading);
   }
 
   void showControls() {
@@ -140,180 +133,327 @@ class _WebAppBarState extends State<WebAppBar> {
     setState(() {});
   }
 
-  String screenName = '';
-  List<String> overflowPrompts = ['one', 'two', 'three'];
-  SampleItem selectedItem = SampleItem.itemOne;
+  double get _width => MediaQuery.of(context).size.width;
 
   @override
   Widget build(BuildContext context) {
-    ModalRoute? currentRoute = ModalRoute.of(context);
-    screenName = 'home';
-    if (currentRoute != null) {
-      screenName = currentRoute.settings.name ?? 'gok';
-    }
     return AppBar(
-      backgroundColor: Colors.blue,
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
       elevation: 0,
+      scrolledUnderElevation: 0,
       automaticallyImplyLeading: false,
-      iconTheme: const IconThemeData(color: Colors.white),
+      iconTheme: const IconThemeData(color: _text),
+      shape: const Border(bottom: BorderSide(color: _line)),
+      toolbarHeight: WebAppBar.barHeight,
+      titleSpacing: 0,
+      centerTitle: false,
+      title: !_showControls
+          ? Padding(
+              padding: const EdgeInsets.only(left: 20), child: _brand(context))
+          : _width < _linksWidth
+              ? _compactControls(context)
+              : _controls(context),
+    );
+  }
 
-      /// Removes Shadow
-      toolbarHeight: 40,
-      title: FittedBox(
-        child: Row(children: [
-          Text(
-            pageHeadings[_selected].split('-').first,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 25,
-              fontWeight: FontWeight.bold,
-            ),
-            textAlign: TextAlign.center,
-            overflow: TextOverflow.ellipsis,
+  /// The website's brand - the logo, and its name if [named]. It goes Home.
+  Widget _brand(BuildContext context, {bool named = true}) {
+    return InkWell(
+      onTap: () => navigate(context, 0),
+      borderRadius: BorderRadius.circular(999),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ClipOval(
+            child: Image.asset('assets/images/logo.png', width: 36, height: 36),
           ),
-          Text(
-            pageHeadings[_selected].split('-').last,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 25,
-              fontWeight: FontWeight.normal,
+          if (named) ...[
+            const SizedBox(width: 10),
+            const Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(text: 'Drives'),
+                  TextSpan(
+                    text: '  by MotaTek',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                        color: _muted),
+                  ),
+                ],
+              ),
+              style: TextStyle(
+                  fontSize: 20, fontWeight: FontWeight.w700, color: _ink),
             ),
-            textAlign: TextAlign.center,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ]),
+          ],
+        ],
       ),
-      bottom: !_showControls
-          ? null
-          : PreferredSize(
-              preferredSize: Size.fromHeight(60),
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(20, 1, 5, 10),
+    );
+  }
+
+  /// The name of the trip on Explore - nothing otherwise
+  Widget _tripName() {
+    final String name = CurrentTripItem().barTitle;
+    if (name.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Tooltip(
+        message: name, // all of a long one
+        child: Text(
+          name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+              fontSize: 17, fontWeight: FontWeight.w600, color: _ink),
+        ),
+      ),
+    );
+  }
+
+  /// The page's own buttons and its help
+  List<Widget> _pageActions(BuildContext context) => [
+        ...CurrentTripItem().getActions(
+            context: context, colour: _text, unavailable: Colors.black26),
+        const HelpButton(size: 26, colour: _text), // its documentation
+      ];
+
+  /// Brand on the left; the pages, then the buttons, on the right
+  Widget _controls(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 8, 0),
+      child: Row(
+        children: [
+          _brand(context),
+          // the trip on Explore is named, in the space between
+          Expanded(child: _tripName()),
+          for (int i = 0; i < routeNavLabels.length; i++)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              // what the page is for - its help's summary
+              child: HelpTip(
+                helpKey: 'page.${HelpService.mainPages[i]}',
+                child: _pageLink(context, i),
+              ),
+            ),
+          if (_width >= _websiteLinkWidth) ...[
+            const SizedBox(width: 6),
+            TextButton(
+              onPressed: _openWebsite,
+              style: _linkStyle(selected: false),
+              child: const Text('Website'),
+            ),
+          ],
+          const SizedBox(
+              height: 28, child: VerticalDivider(width: 25, color: _line)),
+          ..._pageActions(context),
+          const SizedBox(width: 6),
+          _account(),
+          const SizedBox(width: 2),
+          HelpTip(helpKey: 'bar.menu', child: _menuButton(context)),
+        ],
+      ),
+    );
+  }
+
+  Widget _menuButton(BuildContext context) => IconButton(
+        key: _menuButtonKey,
+        icon: const Icon(Icons.more_vert, color: _text),
+        onPressed: () => _showCustomMenu(context),
+      );
+
+  /// Logged out, the website's main button, to log in. Logged in, the user's
+  /// initials, which open their details. (A crossed-out person looked like
+  /// something wrong.)
+  Widget _account() {
+    final bool loggedIn = Setup().jwt.isNotEmpty;
+    final String initials = [Setup().user.forename, Setup().user.surname]
+        .map((name) => name.trim())
+        .where((name) => name.isNotEmpty)
+        .map((name) => name[0].toUpperCase())
+        .join();
+    return HelpTip(
+      helpKey: 'bar.account',
+      child: loggedIn
+          ? IconButton(
+              // The phone's screens, in the SideDrawer like the other forms
+              onPressed: () =>
+                  setSideDrawerContent(content: BottomDrawerItems.register),
+              icon: CircleAvatar(
+                radius: 17,
+                backgroundColor: _linkInk,
+                child: initials.isEmpty
+                    ? const Icon(Icons.person, size: 20, color: Colors.white)
+                    : Text(initials,
+                        style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white)),
+              ),
+            )
+          : FilledButton(
+              onPressed: () =>
+                  setSideDrawerContent(content: BottomDrawerItems.login),
+              style: FilledButton.styleFrom(
+                backgroundColor: _accent,
+                foregroundColor: Colors.white,
+                shape: const StadiumBorder(),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                minimumSize: Size.zero,
+                visualDensity: VisualDensity.standard,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle:
+                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+              child: const Text('Log in'),
+            ),
+    );
+  }
+
+  void _openWebsite() => openWebsite(context, Uri.parse(urlWebsite));
+
+  /// A page button styled as the website's menu links: flat text in a
+  /// rounded pill, tinted when the mouse is over it, and the page you're on
+  /// pale with blue text
+  ButtonStyle _linkStyle({required bool selected}) => TextButton.styleFrom(
+        foregroundColor: selected ? _linkInk : _text,
+        backgroundColor: selected ? _linkTint : Colors.transparent,
+        overlayColor: _linkInk,
+        shape: const StadiumBorder(),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        minimumSize: Size.zero,
+        // the web's desktop density took 8px off the padding
+        visualDensity: VisualDensity.standard,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: TextStyle(
+          fontSize: 15,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+        ),
+      );
+
+  Widget _pageLink(BuildContext context, int i) {
+    Widget link = TextButton(
+      onPressed: () => navigate(context, i),
+      style: _linkStyle(selected: _selected == i),
+      child: Text(routeNavLabels[i]),
+    );
+    // Messages (5) shows how many are waiting to be read
+    return i == 5 ? UnreadBadge(child: link) : link;
+  }
+
+  /// A narrow window (_linksWidth): the logo, then one button showing the
+  /// page, which opens a menu of them (_showPageMenu), then the page's
+  /// actions and help, the account and the overflow menu.
+  Widget _compactControls(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 8),
+      child: Row(
+        children: [
+          // (a phone has no room for the name)
+          _brand(context, named: _width >= compactWebWidth),
+          const SizedBox(width: 8),
+          // (the badge: Messages is in this button's menu)
+          UnreadBadge(
+            child: TextButton(
+              key: _pageButtonKey,
+              onPressed: () => _showPageMenu(context),
+              style: _linkStyle(selected: true).copyWith(
+                  padding: const WidgetStatePropertyAll(
+                      EdgeInsets.fromLTRB(14, 8, 6, 8))),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(routeNavLabels[_selected]),
+                  const Icon(Icons.arrow_drop_down, color: _linkInk),
+                ],
+              ),
+            ),
+          ),
+          // (a phone has no room for the trip's name)
+          Expanded(
+              child: _width < compactWebWidth
+                  ? const SizedBox.shrink()
+                  : _tripName()),
+          // The page's actions - scrolling sideways if there are more
+          // than fit
+          Flexible(
+            child: Align(
+              widthFactor: 1,
+              alignment: Alignment.centerRight,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                reverse: true,
                 child: Row(
-                  children: [
-                    // Expanded has to be the Row's child - inside the Align
-                    // it broke the app bar's layout (grey on the web)
-                    Expanded(
-                      flex: 4,
-                      child: Align(
-                        alignment: AlignmentGeometry.bottomLeft,
-                        child: SizedBox(
-                          width: 200,
-                          child: getActionMessage(),
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      flex: 14,
-                      child: Align(
-                        alignment: AlignmentGeometry.topEnd,
-                        child: Padding(
-                          padding: EdgeInsetsGeometry.fromLTRB(0, 0, 10, 0),
-                          child: Wrap(
-                            spacing: 20,
-                            children: [
-                              for (int i = 0; i < 6; i++) ...[
-                                // what the page is for - its help's summary
-                                HelpTip(
-                                  helpKey: 'page.${HelpService.mainPages[i]}',
-                                  child: Padding(
-                                    padding:
-                                        EdgeInsetsGeometry.fromLTRB(0, 5, 5, 0),
-                                    child: ActionChip(
-                                      onPressed: () => navigate(context, i),
-                                      chipAnimationStyle: ChipAnimationStyle(
-                                        selectAnimation: const AnimationStyle(
-                                          duration: Duration(seconds: 3),
-                                          reverseDuration: Duration(seconds: 1),
-                                        ),
-                                      ),
-                                      pressElevation: 5,
-                                      avatar: Icon(
-                                        routeNavIcons[i],
-                                        color: _selected == i
-                                            ? const Color.fromRGBO(
-                                                173, 215, 255, 1)
-                                            : Colors.white,
-                                      ),
-                                      label: Text(
-                                        routeNavLabels[i],
-                                      ),
-                                      labelStyle: TextStyle(
-                                          fontSize: 12,
-                                          color: _selected == i
-                                              ? Color.fromRGBO(173, 215, 255, 1)
-                                              : Colors.white),
-                                      backgroundColor:
-                                          DrivesColours.current.neutral,
-                                      disabledColor:
-                                          DrivesColours.current.neutral,
-                                      shadowColor: _selected != i
-                                          ? Colors.grey.shade900
-                                          : null,
-                                      elevation: 5,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    SizedBox(width: 1),
-                    Expanded(
-                      flex: 2,
-                      child: Row(
-                        children: [
-                          ...CurrentTripItem().getActions(context: context),
-                          // Messages: add a contact, write a message
-                          if (NavigationService().page == 5)
-                            ...?MapService().messagesController?.actions(),
-                          const HelpButton(), // this page's documentation
-                        ],
-                      ),
-                    ),
-                    SizedBox(width: 1),
-                    Expanded(
-                      flex: 1,
-                      child: HelpTip(
-                        helpKey: 'bar.account',
-                        child: IconButton(
-                          // The phone's login screen, in the SideDrawer like the other forms
-                          onPressed: () {
-                            if (Setup().jwt.isEmpty) {
-                              setSideDrawerContent(
-                                  content: BottomDrawerItems.login);
-                            }
-                          },
-                          icon: Icon(
-                            Setup().jwt.isEmpty
-                                ? Icons.no_accounts_outlined
-                                : Icons.account_circle_outlined,
-                            size: 30,
-                            color: Colors.white,
-                          ),
-                          iconSize: 30,
-                        ),
-                      ),
-                    ),
-                    SizedBox(width: 1),
-                    Expanded(
-                      flex: 1,
-                      child: HelpTip(
-                        helpKey: 'bar.menu',
-                        child: IconButton(
-                          key: _menuButtonKey,
-                          icon: Icon(Icons.more_vert, color: Colors.white),
-                          onPressed: () => _showCustomMenu(context),
-                        ),
-                      ),
-                    ),
-                  ],
+                  mainAxisSize: MainAxisSize.min,
+                  children: _pageActions(context),
                 ),
               ),
             ),
+          ),
+          _account(),
+          _menuButton(context),
+        ],
+      ),
     );
+  }
+
+  final GlobalKey _pageButtonKey = GlobalKey();
+
+  /// Compact: the menu of the six pages, under the page button
+  Future<void> _showPageMenu(BuildContext context) async {
+    final RenderBox button =
+        _pageButtonKey.currentContext!.findRenderObject() as RenderBox;
+    final RenderBox overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox;
+    final RelativeRect position = RelativeRect.fromRect(
+      Rect.fromPoints(
+        button.localToGlobal(Offset(0, button.size.height), ancestor: overlay),
+        button.localToGlobal(button.size.bottomRight(Offset.zero),
+            ancestor: overlay),
+      ),
+      Offset.zero & overlay.size,
+    );
+    // The page changes once the menu has closed - changing it from the item's
+    // onTap, with the menu still open, threw (the router rebuilt its pages
+    // under the menu) and left the menu open
+    final int? page = await showMenu<int>(
+      context: context,
+      position: position,
+      menuPadding: EdgeInsets.zero,
+      items: [
+        for (int i = 0; i < routeNavLabels.length; i++)
+          PopupMenuItem<int>(
+            value: i,
+            padding: EdgeInsets.zero,
+            child: _overMap(
+              Row(
+                children: [
+                  Icon(
+                    _selected == i
+                        ? routeNavIconsSelected[i]
+                        : routeNavIcons[i],
+                    color: _selected == i ? Colors.blue : Colors.black87,
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    routeNavLabels[i],
+                    style: TextStyle(
+                      fontWeight:
+                          _selected == i ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                  if (i == 5) ...[
+                    const SizedBox(width: 14),
+                    const UnreadBadge(child: SizedBox(width: 8, height: 16)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+    if (page != null && mounted) navigate(this.context, page);
   }
 
   /// Gets the menu to overcome the Navigator issue when using a Static Stack architecture
@@ -362,6 +502,21 @@ class _WebAppBarState extends State<WebAppBar> {
   /// its page, so that page first - shown, and its drawer filled - then the
   /// editor.
   Future<void> _openOption(Map option) async {
+    // the documentation is the website's, shown as its other pages are
+    if (option['key'] == 'docs') {
+      _menuExists = false;
+      // after the menu has closed
+      await Future.delayed(const Duration(milliseconds: 300));
+      if (mounted) await openWebsite(context, Uri.parse(urlDocs));
+      return;
+    }
+    if (option['key'] == 'emails') return _chooseEmailKind();
+    if (option['key'] == 'sendEmail') {
+      _menuExists = false;
+      await Future.delayed(const Duration(milliseconds: 300));
+      if (mounted) await showSendGeneralEmail(context);
+      return;
+    }
     int? page = switch (option['key']) {
       'markdownHome' => 0,
       'markdownShop' => 4,
@@ -380,10 +535,36 @@ class _WebAppBarState extends State<WebAppBar> {
     setSideDrawerContent(content: option['drawer']);
   }
 
+  /// "Edit / add emails": which kind, then the editor for it
+  Future<void> _chooseEmailKind() async {
+    _menuExists = false;
+    // after the menu has closed
+    await Future.delayed(const Duration(milliseconds: 300));
+    if (!mounted) return;
+    final BottomDrawerItems? content = await showMenu<BottomDrawerItems>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+          MediaQuery.sizeOf(context).width, kToolbarHeight, 0, 0),
+      items: [
+        for (final (content, kind) in [
+          (BottomDrawerItems.emailGeneral, EmailKind.general),
+          (BottomDrawerItems.emailGroup, EmailKind.group),
+          (BottomDrawerItems.emailDrive, EmailKind.drive),
+        ])
+          PopupMenuItem(
+            value: content,
+            padding: EdgeInsets.zero,
+            child: _overMap(Text(kind.title)),
+          ),
+      ],
+    );
+    if (content != null) await setSideDrawerContent(content: content);
+  }
+
   /// The overflow menu: the drawerOptions with an icon. MotaTek staff also
   /// get the control panel (and removing trips and users); whoever looks
   /// after the pages shown - a club's admin, or MotaTek staff for Drives'
-  /// own - gets Edit Home page and Edit Shop page, from any page.
+  /// own - gets Edit Home page, Edit Shop page and the emails, from any page.
   List<PopupMenuEntry<String>> getPopupMenuItems() {
     _menuExists = true;
     bool staff = Setup().user.type >= 3;
@@ -393,7 +574,8 @@ class _WebAppBarState extends State<WebAppBar> {
           if (['deleteTrips', 'deleteUser', 'console'].contains(map['key'])) {
             return staff;
           }
-          if (['markdownHome', 'markdownShop'].contains(map['key'])) {
+          if (['markdownHome', 'markdownShop', 'emails', 'sendEmail']
+              .contains(map['key'])) {
             return ClubService().canEditPages;
           }
           // Until how clubs work is settled (after the NEC show)
@@ -424,33 +606,27 @@ class _WebAppBarState extends State<WebAppBar> {
         )
         .toList();
 
-    /// Add the restore option to set Side Drawer content back to original page data.
-    if (widget.sideDrawerController!.screenCache.isNotEmpty &&
-        widget.sideDrawerController!.content != BottomDrawerItems.cached &&
-        widget.sideDrawerController!.offerRestore) {
-      menuItems.insert(
-        0,
-        PopupMenuItem(
-          key: _menuItemKey,
-          onTap: () => setSideDrawerContent(
-            content: BottomDrawerItems.cached,
-          ),
-          value: 'cache',
-          padding: EdgeInsets.zero,
-          child: _overMap(
-            Row(
-              key: Key('restore'),
-              children: [
-                Icon(Icons.restore_page_outlined, size: 30),
-                SizedBox(
-                  width: 10,
-                ),
-                Text('Restore side drawer data'),
-              ],
-            ),
-          ),
+    if (_width < _websiteLinkWidth) {
+      menuItems.add(PopupMenuItem(
+        onTap: _openWebsite,
+        value: 'website',
+        padding: EdgeInsets.zero,
+        child: _overMap(
+          const Row(children: [
+            Icon(Icons.public, size: 30),
+            SizedBox(width: 10),
+            Text('motatek.com website'),
+          ]),
         ),
-      );
+      ));
+    }
+    // which version this is, at the foot - not something to choose
+    if (_version.isNotEmpty) {
+      menuItems.add(PopupMenuItem(
+        enabled: false,
+        padding: EdgeInsets.zero,
+        child: _overMap(Text(_version, style: const TextStyle(fontSize: 13))),
+      ));
     }
     return menuItems;
   }
@@ -468,43 +644,6 @@ class _WebAppBarState extends State<WebAppBar> {
         ),
       );
 
-  Widget getActionMessage(
-      {Color colour = Colors.white,
-      double pointSize = 22,
-      FontWeight fontWeight = FontWeight.normal}) {
-    String prompt = '';
-    if (widget.sideDrawerController != null) {
-      if (widget.sideDrawerController!.isOpen) {
-        String contentKey =
-            widget.sideDrawerController!.content.toString().split('.').last;
-        for (int i = 0; i < drawerOptions.length; i++) {
-          if (drawerOptions[i]['key'] == contentKey) {
-            if (contentKey == 'messages' && _actionMessage.isNotEmpty) {
-              prompt = _actionMessage;
-            } else {
-              _actionMessage = '';
-              prompt = drawerOptionText(drawerOptions[i]);
-            }
-            break;
-          }
-        }
-      }
-    }
-
-    return Text(
-      prompt,
-      style: TextStyle(
-        color: colour,
-        fontSize: pointSize,
-        fontWeight: fontWeight,
-      ),
-    );
-  }
-
-  void setActionMessage(prompt) {
-    setState(() => _actionMessage = prompt);
-  }
-
   /// navigate changes the pages for the app note:
   ///   The only real page changes are:
   ///   - Home
@@ -520,20 +659,7 @@ class _WebAppBarState extends State<WebAppBar> {
     // The SideDrawer collapses on the map pages, where the map matters;
     // elsewhere it holds the page's summaries and stays open
     MapService().sideDrawerController!.setFixed(fixed: ![1, 2].contains(index));
-    switch (index) {
-      /// Published (1), Explore (2) and Favourites (3) - the shell switches to
-      /// the map page and sets up the map and SideDrawer once it is built
-      /// (BaseShellScreen._webSelect() via onSelect below)
-      case 1 || 2 || 3:
-        break;
-
-      /// The other cases will be rendered as screen contents and so are just pushed
-      /// by the NavigationService() singleton. The map is totally hidden in the stack.
-      /// The side drawer is fixed, and contains the data to navigate the main screen area.
-      default:
-        debugPrint('Current page: $screenName');
-    }
-
+    // (the shell sets up the page once it's built - _webSelect, by onSelect)
     if (widget.onSelect != null) {
       widget.onSelect!(index);
     }
@@ -547,6 +673,7 @@ class _WebAppBarState extends State<WebAppBar> {
     drawerData ??= [];
     _menuExists = false;
     try {
+      widget.sideDrawerController!.remember(); // open or shut, to go back to
       if (widget.sideDrawerController!.isFixed) {
         widget.sideDrawerController!.setVisible(visible: false);
         await Future.delayed(Duration(milliseconds: 500));

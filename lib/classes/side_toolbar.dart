@@ -151,6 +151,9 @@ class _FormatEditorState extends State<FormatEditor>
                     Align(
                       alignment: Alignment.centerRight,
                       child: IconButton(
+                        tooltip: widget.index < 0
+                            ? 'Close the style editor'
+                            : widget.title,
                         onPressed: () {
                           setState(
                             () {
@@ -261,9 +264,9 @@ List<FormatEditor> getButtons(
       height: 60,
       hidden: hidden,
       width: 50,
-      title: 'align heading',
+      title: 'align table heading',
       styleKey: 'tableHeadAlign',
-      tools: [],
+      tools: [dropdownHeadAlign(styleSheet)],
       buttonIcon: Icon(Icons.align_horizontal_left_outlined,
           size: 30, color: Colors.white),
     ),

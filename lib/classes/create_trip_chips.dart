@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import '/classes/chip_shortcuts.dart';
 import '/classes/classes.dart';
 import '/services/services.dart';
 import '/constants.dart';
@@ -9,7 +10,7 @@ import '/routes/routes.dart';
 import '/helpers/helpers.dart';
 import '/models/models.dart';
 import 'package:maplibre_gl/maplibre_gl.dart'; // hide LatLng;
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import '/theme.dart';
 
 /// PlanPhase is derived from CurrentTripItem() by phaseOf() - it's never stored -
@@ -87,38 +88,45 @@ PlanPhase phaseOf(CurrentTripItem trip) {
 /// Every ActionChip that can appear. The method each one calls is defined
 /// in CreateTripChips._handlerFor()
 enum TripChip {
-  createManually('Create manually', Icons.touch_app),
-  trackDrive('Track drive', Icons.directions_car),
+  createManually('Create manually', Icons.touch_app, 'm'),
+  trackDrive('Track drive', Icons.directions_car, 't'),
   // The planner - see PlannerService
-  aiAssist('Auto-route', Icons.auto_awesome),
-  waypoint('Waypoint', Icons.pin_drop),
-  insertWaypoint('Insert waypoint', Icons.pin_drop),
-  extendStart('Extend start', Icons.pin_drop),
-  extendEnd('Extend end', Icons.pin_drop),
-  extendBoth('Extend start and end', Icons.pin_drop),
-  removeWaypoint('Remove waypoint', Icons.wrong_location),
-  revisitWaypoint('Revisit waypoint', Icons.wrong_location),
-  pointOfInterest('Point of interest', Icons.add_photo_alternate),
+  aiAssist('Auto-route', Icons.auto_awesome, 'a'),
+  waypoint('Waypoint', Icons.pin_drop, 'w'),
+  insertWaypoint('Insert waypoint', Icons.pin_drop, 'i'),
+  extendStart('Extend start', Icons.pin_drop, 'x'),
+  extendEnd('Extend end', Icons.pin_drop, 'd'),
+  extendBoth('Extend start and end', Icons.pin_drop, 'e'),
+  removeWaypoint('Remove waypoint', Icons.wrong_location, 'm'),
+  revisitWaypoint('Revisit waypoint', Icons.wrong_location, 'v'),
+  pointOfInterest('Point of interest', Icons.add_photo_alternate, 'p'),
   // Switches great road mode on - the waypoints added next are great road
-  addGreatRoad('Great road mode', Icons.add_road),
-  editGreatRoad('Edit great road', Icons.edit),
-  greatRoadEnd('Normal road mode', Icons.add_road),
-  reverseTrip('Reverse trip', Icons.autorenew_outlined),
-  saveTrip('Save trip', Icons.save),
-  clear('Clear route', Icons.delete),
-  editRoute('Edit route', Icons.edit),
-  pauseTracking('Pause tracking', Icons.pause),
-  continueTracking('Continue tracking', Icons.play_arrow),
-  endTracking('End tracking', Icons.stop),
-  follow('Follow drive', Icons.play_arrow),
-  stopFollowing('Stop following', Icons.stop),
-  steps('Steps', Icons.timeline),
-  group('Group', Icons.directions_car),
-  messages('Messages', Icons.chat_outlined);
+  addGreatRoad('Great road mode', Icons.add_road, 'g'),
+  editGreatRoad('Edit great road', Icons.edit, 'g'),
+  // Editing a route: marks a stretch of it, without waypoints
+  greatRoadStart('Great road start', Icons.add_road, 'g'),
+  greatRoadFinish('Great road end', Icons.add_road, 'g'),
+  greatRoadEnd('Normal road mode', Icons.add_road, 'n'),
+  reverseTrip('Reverse trip', Icons.autorenew_outlined, 'r'),
+  saveTrip('Save trip', Icons.save, 's'),
+  clear('Clear route', Icons.delete, 'c'),
+  editRoute('Edit route', Icons.edit, 'e'),
+  pauseTracking('Pause tracking', Icons.pause, 'p'),
+  continueTracking('Continue tracking', Icons.play_arrow, 'c'),
+  endTracking('End tracking', Icons.stop, 'e'),
+  follow('Follow drive', Icons.play_arrow, 'f'),
+  stopFollowing('Stop following', Icons.stop, 'f'),
+  steps('Steps', Icons.timeline, 't'),
+  group('Group', Icons.directions_car, 'g'),
+  messages('Messages', Icons.chat_outlined, 'm');
 
-  const TripChip(this.label, this.icon);
+  const TripChip(this.label, this.icon, this.shortcut);
   final String label;
   final IconData icon;
+
+  /// On the web, the key that does what clicking the chip does - a letter of
+  /// its label, underlined there. No two chips shown together share one.
+  final String shortcut;
 }
 
 /// The chips offered in each PlanPhase, in display order.
@@ -129,23 +137,21 @@ const Map<PlanPhase, List<TripChip>> chipsForPhase = {
     TripChip.trackDrive,
     TripChip.aiAssist,
   ],
-  // greatRoadEnd only shows in great road mode - e.g. after undoing back to
-  // fewer than 2 waypoints, so the user can still switch back
+  // Creating a trip, Great road mode is always offered (resolveChip turns it
+  // into Normal road mode)
   PlanPhase.awaitingFirstWp: [
     TripChip.waypoint,
-    TripChip.greatRoadEnd,
+    TripChip.addGreatRoad,
     TripChip.clear,
   ],
   PlanPhase.oneWp: [
     TripChip.waypoint,
-    TripChip.greatRoadEnd,
+    TripChip.addGreatRoad,
     TripChip.pointOfInterest,
     TripChip.clear,
   ],
-  // aiAssist only shows for a trip it suggested (resolveChip) - to change
-  // the request and plan again
+  // (no aiAssist: Auto-route starts a trip - Clear route first)
   PlanPhase.routed: [
-    TripChip.aiAssist,
     TripChip.waypoint,
     TripChip.pointOfInterest,
     TripChip.addGreatRoad,
@@ -166,6 +172,7 @@ const Map<PlanPhase, List<TripChip>> chipsForPhase = {
   PlanPhase.loaded: [
     TripChip.follow,
     TripChip.editRoute,
+    TripChip.steps,
     TripChip.saveTrip,
     TripChip.group,
     TripChip.messages,
@@ -207,11 +214,9 @@ List<TripChip> resolveChip(TripChip chip, CurrentTripItem trip) =>
           WaypointState.insert => [TripChip.insertWaypoint],
           WaypointState.extendStart => [TripChip.extendStart],
           WaypointState.extendEnd => [TripChip.extendEnd],
-          WaypointState.extendBoth => [
-              TripChip.extendStart,
-              TripChip.extendEnd,
-              TripChip.extendBoth
-            ],
+          // A round trip - one chip, moving both ends together (beta: split
+          // them again only if testers need to move one on its own)
+          WaypointState.extendBoth => [TripChip.extendBoth],
           WaypointState.remove => _overLastWaypoint(trip)
               ? [TripChip.removeWaypoint]
               : [TripChip.removeWaypoint, TripChip.revisitWaypoint],
@@ -219,11 +224,16 @@ List<TripChip> resolveChip(TripChip chip, CurrentTripItem trip) =>
         },
       // In great road mode the mode chip switches back - every other chip
       // stays as in normal road mode
+      // Marking a stretch of a route being edited: its end, once the
+      // crosshair is back on the route
+      TripChip.addGreatRoad when trip.greatRoadFrom != null =>
+        trip.overRoute ? [TripChip.greatRoadFinish] : [],
       TripChip.addGreatRoad when trip.isGoodRoad => [TripChip.greatRoadEnd],
-      TripChip.greatRoadEnd when !trip.isGoodRoad => [],
       TripChip.addGreatRoad
           when trip.highliteActions == HighliteActions.greatRoadHighlighted =>
         [TripChip.editGreatRoad],
+      TripChip.addGreatRoad when trip.tripState == TripState.editing =>
+        trip.overRoute ? [TripChip.greatRoadStart] : [],
       TripChip.pointOfInterest
           when trip.highliteActions == HighliteActions.waypointHighlited =>
         [],
@@ -231,12 +241,11 @@ List<TripChip> resolveChip(TripChip chip, CurrentTripItem trip) =>
           when trip.highliteActions != HighliteActions.waypointHighlited =>
         [],
       TripChip.saveTrip when trip.isSaved => [],
-      TripChip.aiAssist when _waypointCount(trip) > 0 && !trip.aiSuggestion =>
+      // e.g. a tracked trip, which hasn't been through the router
+      TripChip.steps
+          when trip.tripState == TripState.loaded && trip.maneuvers.isEmpty =>
         [],
       TripChip.group || TripChip.messages when trip.groupDriveId.isEmpty => [],
-      // Following a trip is for a phone in the car - on the web a saved or
-      // loaded trip has just Edit route and Clear route
-      TripChip.follow when kIsWeb => [],
       _ => [chip],
     };
 
@@ -265,32 +274,63 @@ class CreateTripChips extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Align(
+    final List<TripChip> shown = shownChips();
+    final Widget chips = Align(
       alignment: Alignment.bottomLeft,
       child: Wrap(
         spacing: compact ? 3 : 5,
         runSpacing: compact ? 3 : 0,
-        children: getChips(),
+        children: [for (final TripChip chip in shown) _actionChip(chip)],
       ),
     );
+    if (!kIsWeb) return chips;
+    return ChipShortcuts(shortcuts: {
+      for (final TripChip chip in shown)
+        chip.shortcut: () =>
+            chip == TripChip.clear ? _clearByKey(context) : _press(chip)
+    }, child: chips);
   }
 
-  List<Widget> getChips() {
+  List<TripChip> shownChips() {
     final CurrentTripItem trip = CurrentTripItem();
-    final PlanPhase phase = phaseOf(trip);
-    final List<Widget> chips = [];
     try {
-      for (final TripChip listed in chipsForPhase[phase] ?? const []) {
-        for (final TripChip chip in resolveChip(listed, trip)) {
-          chips.add(_actionChip(chip));
-        }
-      }
+      return [
+        for (final TripChip listed in chipsForPhase[phaseOf(trip)] ?? const [])
+          ...resolveChip(listed, trip)
+      ];
     } catch (e) {
       developer.log('Error creating ActionChips: ${e.toString()}',
           name: 'error');
     }
-    //  Code below very useful - don't remove
-    return chips;
+    return [];
+  }
+
+  /// A key is easily pressed by mistake, so C asks before it clears a trip
+  /// with changes that would be lost
+  Future<void> _clearByKey(BuildContext context) async {
+    final CurrentTripItem trip = CurrentTripItem();
+    if (!trip.isSaved && _waypointCount(trip) > 0) {
+      bool? sure = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Clear route?'),
+          content: const Text("Anything you haven't saved will be lost.",
+              style: TextStyle(fontSize: 18)),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Keep it', style: TextStyle(fontSize: 18))),
+            FilledButton(
+                autofocus: true,
+                onPressed: () => Navigator.pop(context, true),
+                child:
+                    const Text('Clear route', style: TextStyle(fontSize: 18))),
+          ],
+        ),
+      );
+      if (sure != true) return;
+    }
+    await clear();
   }
 
   /// The chip, with its hint from the help - `chip.<its name>`
@@ -305,13 +345,37 @@ class CreateTripChips extends StatelessWidget {
           : const VisualDensity(horizontal: 0.0, vertical: 0.5),
       backgroundColor: DrivesColours.current.brand,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      label: Text(_label(chip),
-          style: TextStyle(fontSize: compact ? 13 : 16, color: Colors.white)),
+      // (no underline while a drawer's chip has the key)
+      label: ValueListenableBuilder<Set<String>>(
+        valueListenable: ChipShortcuts.claimed,
+        builder: (context, claimed, _) => Text.rich(
+            kIsWeb && !claimed.contains(chip.shortcut)
+                ? ChipShortcuts.keyed(_label(chip), chip.shortcut,
+                    underline: Colors.white)
+                : TextSpan(text: _label(chip)),
+            style: TextStyle(fontSize: compact ? 13 : 16, color: Colors.white)),
+      ),
       elevation: 10,
       shadowColor: Colors.black,
-      onPressed: () => _handlerFor(chip)(),
-      avatar:
-          Icon(chip.icon, size: compact ? 16 : 20, color: _iconColour(chip)),
+      onPressed: () => _press(chip),
+      avatar: _avatar(chip),
+    );
+  }
+
+  Widget _avatar(TripChip chip) {
+    Icon icon =
+        Icon(chip.icon, size: compact ? 16 : 20, color: _iconColour(chip));
+    if (chip != TripChip.messages) return icon;
+    // messages have come that haven't been read
+    return ValueListenableBuilder<int>(
+      valueListenable: GroupDriveService().unreadMessages,
+      child: icon,
+      builder: (context, unread, icon) => Badge.count(
+        count: unread,
+        isLabelVisible: unread > 0,
+        offset: const Offset(6, -6),
+        child: icon,
+      ),
     );
   }
 
@@ -324,6 +388,8 @@ class CreateTripChips extends StatelessWidget {
   Color _iconColour(TripChip chip) {
     bool goodRoad = CurrentTripItem().isGoodRoad;
     return switch (chip) {
+      TripChip.greatRoadStart => colourList[Setup().goodRouteColour],
+      TripChip.greatRoadFinish => colourList[Setup().routeColour],
       TripChip.waypoint ||
       TripChip.insertWaypoint ||
       TripChip.removeWaypoint ||
@@ -336,6 +402,11 @@ class CreateTripChips extends StatelessWidget {
       TripChip.aiAssist => colourList[Setup().aiRouteColour],
       _ => Colors.white,
     };
+  }
+
+  Future<void> _press(TripChip chip) async {
+    await _handlerFor(chip)();
+    MapService().fabsController?.refresh(); // they follow the mode
   }
 
   /// No default case - a new TripChip without a method won't compile
@@ -352,6 +423,8 @@ class CreateTripChips extends StatelessWidget {
         TripChip.pointOfInterest => pointOfInterest,
         TripChip.addGreatRoad => greatRoad,
         TripChip.editGreatRoad => editGreatRoad,
+        TripChip.greatRoadStart => greatRoadStart,
+        TripChip.greatRoadFinish => greatRoadFinish,
         TripChip.greatRoadEnd => greatRoadEnd,
         TripChip.reverseTrip => reverseTrip,
         TripChip.saveTrip => saveTrip,
@@ -390,6 +463,8 @@ class CreateTripChips extends StatelessWidget {
     // Close enough to place a waypoint exactly
     await MapService().controller?.animateCamera(CameraUpdate.zoomTo(14),
         duration: const Duration(milliseconds: 800));
+    // then to where they are - not waited for, as a fix can take a while
+    unawaited(MapService().showWhereTripStarts());
   }
 
   /// Opens AI assist in the drawer - the request, or the trip it suggested
@@ -482,6 +557,20 @@ class CreateTripChips extends StatelessWidget {
             described ? MyTripActions.addGoodRoadDetails : MyTripActions.none);
   }
 
+  Future<void> greatRoadStart() async {
+    CurrentTripItem().startGreatRoadStretch();
+    MapService().createTripStackController?.refresh(); // the crosshair
+    await _executeChipActions(tripActions: MyTripActions.none);
+  }
+
+  Future<void> greatRoadFinish() async {
+    bool marked = CurrentTripItem().endGreatRoadStretch();
+    MapService().createTripStackController?.refresh();
+    await _executeChipActions(
+        tripActions:
+            marked ? MyTripActions.addGoodRoadDetails : MyTripActions.none);
+  }
+
   Future<void> reverseTrip() async {
     await CurrentTripItem().reverseRoute();
     await _executeChipActions(tripActions: MyTripActions.reverseTrip);
@@ -538,12 +627,15 @@ class CreateTripChips extends StatelessWidget {
         return;
 
       case MyTripActions.none || MyTripActions.addWaypoint:
+        // The trip's heading offers Write it for me once there's a route
+        if (tripActions == MyTripActions.addWaypoint) _redrawTripDrawer();
         onUpdate!(MyTripActions.none);
 
         return;
 
       case MyTripActions.editTrip:
         CurrentTripItem().tripState = TripState.editing;
+        _redrawTripDrawer(); // it can be changed now
         MapService().createTripStackController?.refresh();
         onUpdate!(MyTripActions.none);
         return;
@@ -561,14 +653,24 @@ class CreateTripChips extends StatelessWidget {
         CurrentTripItem().tripValues.showTarget = false;
         CurrentTripItem().tripState = TripState.none;
         CurrentTripItem().routes = [];
+        // The trip's drawer has nothing to show - its heading stayed open,
+        // ready to be typed into
+        if (_showing == BottomDrawerItems.trip) {
+          updateControllers(items: BottomDrawerItems.trip);
+          kIsWeb
+              ? MapService().sideDrawerController?.close()
+              : MapService().bottomDrawerController?.close();
+        }
         MapService().createTripStackController?.refresh();
         onUpdate!(MyTripActions.none);
         return;
 
       case MyTripActions.startManual:
         try {
-          // Ready for the trip's details, but closed until they're needed
-          updateControllers(items: BottomDrawerItems.trip);
+          // A known trip is usually being put in - invite its name and
+          // description first. The drawer can be closed to do them later.
+          updateControllers(
+              items: BottomDrawerItems.trip, open: true, openHeader: true);
           CurrentTripItem().tripValues.manual();
           MapService().createTripStackController?.refresh();
           if (onUpdate != null) {
@@ -632,11 +734,12 @@ class CreateTripChips extends StatelessWidget {
         return;
 
       case MyTripActions.follow:
-        // The participants for a group drive; following alone, the drawer
-        // would only cover the map
-        updateControllers(
-            items: BottomDrawerItems.group,
-            open: CurrentTripItem().groupDriveId.isNotEmpty);
+        // The drawer would only cover the map, so it's put away - on a group
+        // drive too, with the participants in it for its handle or the Group
+        // chip
+        updateControllers(items: BottomDrawerItems.group);
+        MapService().sideDrawerController?.close();
+        MapService().bottomDrawerController?.close();
         CurrentTripItem().tripActions = TripActions.none;
         setLocationUpdates();
         onUpdate!(MyTripActions.none);
@@ -667,10 +770,7 @@ class CreateTripChips extends StatelessWidget {
         // Keep the drawer's contents current, without opening it - but
         // leave AI assist's panel: adding a place it found as a waypoint
         // replaced it with the trip's points of interest
-        BottomDrawerItems? showing = kIsWeb
-            ? MapService().sideDrawerController?.content
-            : MapService().bottomDrawerController?.content;
-        if (showing != BottomDrawerItems.planner) {
+        if (_showing != BottomDrawerItems.planner) {
           updateControllers(items: BottomDrawerItems.trip);
         }
         CurrentTripItem().tripActions = TripActions.none;
@@ -679,17 +779,50 @@ class CreateTripChips extends StatelessWidget {
     return;
   }
 
-  /// Save trip: first AI assist's TripDetailsPanel, to name and describe
-  /// the trip as it is now (Write it for me) - its Save trip saves it
-  void _saveTrip() {
-    PlannerService().saving = _commitSave;
-    updateControllers(items: BottomDrawerItems.tripDetails, open: true);
-    CurrentTripItem().tripActions = TripActions.none;
+  /// What the drawer holds - the BottomDrawer's on a phone, the SideDrawer's
+  /// on the web
+  BottomDrawerItems? get _showing => kIsWeb
+      ? MapService().sideDrawerController?.content
+      : MapService().bottomDrawerController?.content;
+
+  /// The drawer's trip tiles made again, if they're what it's showing -
+  /// whether they can be changed depends on the trip's state
+  void _redrawTripDrawer() {
+    if (_showing == BottomDrawerItems.trip) {
+      updateControllers(items: BottomDrawerItems.trip);
+    }
   }
 
-  /// Saves the trip, named and described - from the TripDetailsPanel
+  /// Save trip: a trip with its name, summary and details (Auto-route writes
+  /// its own) is saved at once. One without has its heading opened for them -
+  /// then the chip, or the heading's button, saves it.
+  void _saveTrip() {
+    CurrentTripItem().tripActions = TripActions.none;
+    if (CurrentTripItem().headerComplete() == 7) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      _commitSave();
+      return;
+    }
+    // Asked already, and still without them: say what's wanted
+    final bool again = PlannerService().saving != null;
+    PlannerService().saving = _commitSave;
+    again ? PlannerService().refuseSave() : PlannerService().clearRefusal();
+    updateControllers(
+        items: BottomDrawerItems.trip, open: true, openHeader: true);
+  }
+
+  /// Saves the trip, once it's named and described
   Future<void> _commitSave() async {
     PlannerService().saving = null;
+    PlannerService().saveProblem = '';
+    final bool ai = CurrentTripItem().aiSuggestion;
+    if (ai) {
+      // The user's trip now - in the route colour, without the other finds,
+      // before its picture is taken (it was kept in the AI colour)
+      CurrentTripItem().aiSuggestion = false;
+      await PlannerService().tripSaved();
+      await CurrentTripItem().refreshMap();
+    }
     await _createMapImage();
     debugPrint('[_save_] map image done, saving trip ${CurrentTripItem().uri}');
     try {
@@ -704,22 +837,19 @@ class CreateTripChips extends StatelessWidget {
       // Awaited so My Trips (refreshed below) reads the trip just saved
       await tripRepository.saveTrip(CurrentTripItem());
       CurrentTripItem().markSaved();
+      // its name may be new, or changed
+      MapService().webAppBarController?.update();
+      MapService().persistentAppBarController?.refresh();
       // Drives counts trips saved, by club - nothing about the trip itself
-      if (firstSave) countTripSaved(ai: CurrentTripItem().aiSuggestion);
-      if (CurrentTripItem().aiSuggestion) {
-        // The user's trip now - in the route colour, without the other finds
-        CurrentTripItem().aiSuggestion = false;
-        await PlannerService().tripSaved();
-        await CurrentTripItem().refreshMap();
-      }
+      if (firstSave) countTripSaved(ai: ai);
       CurrentTripItem().tripState = TripState.loaded;
       CurrentTripItem().tripValues.editing();
       // Nothing can be added now - the crosshair comes back with Edit route
       CurrentTripItem().tripValues.showTarget = false;
       MapService().messageBoxController?.message(message: Warning.tripSaved);
       MapService().myTripsController?.refresh();
-      // The details are done - the drawer shows the trip again, closed (the
-      // BottomDrawer was closed for the map image)
+      // The drawer shows the trip, closed (the BottomDrawer was closed for the
+      // map image)
       updateControllers(items: BottomDrawerItems.trip);
       if (kIsWeb) MapService().sideDrawerController?.close();
       // Saved - the chips follow (Save trip goes); on the web closing the
@@ -837,6 +967,7 @@ class CreateTripChips extends StatelessWidget {
       // Fit the whole route, and wait for the map's onIdle - the camera has
       // stopped and the map has drawn, so the snapshot gets the finished map
       Future<void> idle = MapService().nextIdle();
+      await MapService().hidePublishedPlaces(); // only this trip's
       double west = points.map((p) => p[0]).reduce(min);
       double east = points.map((p) => p[0]).reduce(max);
       double south = points.map((p) => p[1]).reduce(min);
@@ -855,6 +986,9 @@ class CreateTripChips extends StatelessWidget {
       await idle.timeout(const Duration(seconds: 3), onTimeout: () {
         debugPrint('[_snapshot_] no onIdle after fitting the route');
       });
+      // onIdle is the camera stopping: the map draws a moment later, e.g.
+      // Auto-route's trip in its new colour, and tiles that have just come in
+      await Future.delayed(const Duration(milliseconds: 1200));
       // Time limited - the map image is a nice-to-have and must never stop
       // the trip being saved
       Stopwatch timer = Stopwatch()..start();
@@ -881,6 +1015,7 @@ class CreateTripChips extends StatelessWidget {
             .moveCamera(CameraUpdate.newCameraPosition(before))
             .timeout(const Duration(seconds: 3), onTimeout: () => null);
       }
+      MapService().showPublishedPlaces();
       // Without this the crosshair stays hidden after the save
       trip.tripValues.showProgress = false;
       trip.tripActions = TripActions.none;

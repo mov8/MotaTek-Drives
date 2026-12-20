@@ -1,0 +1,7 @@
+Keystore and passwords are backed up on Google drives
+To create a new release of the APK ensure the version is incremented in pubspec.yaml
+Build and test APK flutter build apk --release --dart-define=DRIVES_API=https://drives.motatek.com/
+Write the two email templates beta_code.html and beta_update.html.
+Load the APK on my phone adb install -r
+release notes in latest.json as notes:  that will be sent in the email as text_1 = greeting text_2 = version text_3 = release notes
+

@@ -2,9 +2,10 @@ import 'dart:math';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:drives/classes/create_trip_stack.dart';
 import 'package:drives/main.dart' hide Routes;
+import '/models/other_models.dart' show PointOfInterest;
 import 'package:drives/routes/my_trips.dart';
 import 'package:flutter/foundation.dart';
 import 'package:drives/classes/classes.dart' hide Position, distanceBetween;
@@ -18,6 +19,7 @@ import '../routes/home.dart';
 import '../routes/shop.dart';
 import '../routes/messages.dart';
 import '../tiles/tiles.dart';
+import '../screens/published_place_dialog.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:flutter/gestures.dart';
@@ -108,7 +110,6 @@ class MapService {
   late Future<bool> mapReady;
   Future<String> get style => _styleFuture ??= _fetchStyle();
   DrivesRequest? _drivesRequest;
-  TripRequest? _tripRequest;
   bool? _checkUpdates = false;
   bool _idleCalled = false;
   CameraPosition? _cameraPosition;
@@ -136,6 +137,8 @@ class MapService {
   onTap(tap, position) {
     if (_page == 1) {
       _tripsOnTap(tap);
+    } else if (_page == 2) {
+      _exploreOnTap(tap);
     }
     return ' ';
   }
@@ -182,7 +185,7 @@ class MapService {
     double zoom = controller!.cameraPosition?.zoom ?? 12;
     double lngPerPixel = 360 / (512 * pow(2, zoom));
     double latPerPixel = lngPerPixel * cos(point.latitude * pi / 180);
-    double dx = kIsWeb ? -(sideDrawerController?.getWidth() ?? 0) / 2 : 0;
+    double dx = kIsWeb ? -(sideDrawerController?.coverWidth ?? 0) / 2 : 0;
     double dy = kIsWeb ? 0 : (bottomDrawerController?.getHeight() ?? 0) / 2;
     controller!.animateCamera(
         CameraUpdate.newLatLng(LatLng(point.latitude - dy * latPerPixel,
@@ -195,6 +198,12 @@ class MapService {
   void showUnderCrosshair(LatLng point) =>
       controller?.animateCamera(CameraUpdate.newLatLng(point),
           duration: const Duration(seconds: 1));
+
+  /// Published: where a trip chosen in the list, or by its label, is shown -
+  /// on the web under the crosshair, which is what picks it out (the middle of
+  /// the part beside the SideDrawer was off to one side of it)
+  void showPublishedAt(LatLng point) =>
+      kIsWeb ? showUnderCrosshair(point) : showInView(point);
 
   /// Switches the map page's mode - Published (1) or Explore (2) - once the
   /// map and its style are ready. They're the same page, so this is what
@@ -250,32 +259,6 @@ class MapService {
   /// defined within main.dart where the persistent mapLibreMap
   /// id instantiated - its onCameraIdle gets assigned to this method.
 
-  Future<Map<String, dynamic>> waypointTargetted() async {
-    Point point =
-        await controller!.toScreenLocation(controller!.cameraPosition!.target);
-    final rect = Rect.fromCenter(
-        center: Offset(point.x.toDouble(), point.y.toDouble()),
-        width: 10,
-        height: 10);
-    String layer = CurrentTripItem().isGoodRoad
-        ? 'good-road-marker-layer'
-        : 'way-marker-layer';
-
-    var features =
-        await controller!.queryRenderedFeaturesInRect(rect, [layer], null);
-    if (features.isNotEmpty) {
-      for (int i = 0; i < features.length; i++) {
-        if (features[i]['properties']['group'] == 'waypoint') {
-          double x = features[i]['geometry']['coordinates'][0];
-          double y = features[i]['geometry']['coordinates'][1];
-          Point position = Point(x, y);
-          return {'index': int.parse(features[i]['id']), 'point': position};
-        }
-      }
-    }
-    return {'index': -1};
-  }
-
   /// Completed on the next onIdle - when the camera has stopped and the map
   /// has drawn, e.g. so a snapshot captures the finished map
   Completer<void>? _idleWaiter;
@@ -290,6 +273,7 @@ class MapService {
       _idleWaiter!.complete();
     }
     if (controller != null) {
+      if (_placesShown) unawaited(_drawPublishedPlaces());
       zoomFabController?.update();
       if (kIsWeb) {
         // The StatusBar's scale follows the zoom
@@ -321,7 +305,7 @@ class MapService {
           await _drivesRequest!
               .update(bounds: bounds, zoom: zoom, force: !_idleCalled);
           _idleCalled = true;
-          await _publishedFilters(bounds);
+          await _publishedFilters();
         } catch (e) {
           developer.log('Error setting published data: ${e.toString()}',
               name: 'error');
@@ -335,7 +319,7 @@ class MapService {
               .contains(CurrentTripItem().tripState)) {
         createTripStackController!.refresh(); // _positionUpdate.update();
       } else {
-        LatLngBounds bounds = await MapService().bounds;
+        await MapService().bounds; // keeps the bounds in view up to date
         statusBarController!.refresh();
         CurrentTripItem().mapController ??= controller;
         LatLngBounds? bounds2;
@@ -375,21 +359,15 @@ class MapService {
 
           if (CurrentTripItem().tripActions != TripActions.none) {}
 
-          /// Update the published features that are within the "select fence",
-          /// Shows the highlight background for roads + their shields
-          /// The factor in fenceFilter is the same as used to generate fence box HighlightPainter()
-          /// testFenceFilter(bounds: bounds, jsonData: _geoJson); <-- Very useful
-
-          var filter = fenceFilter(bounds: bounds, proportion: 0.6);
-          controller!.setFilter("good_roads_highlighted", filter);
-          controller!.setFilter("route-marker-layer", shieldFilter(filter));
-
           /// Filter waypoints for TripStates manual, editing or goodRoadStart but only in Explore mode
           /// which is set when _CreateTripState is built
-          if (NavigationService().page == 2) {
-            filter = tripStateFilter(tripState: CurrentTripItem().tripState);
-            controller!.setFilter("way-marker-layer", filter);
-            controller!.setFilter("good-road-way-marker-layer", filter);
+          // (not before the style's layers are there - and the filters are
+          // awaited, so a failure is caught here)
+          if (_styleCompleter.isCompleted && NavigationService().page == 2) {
+            final List filter =
+                tripStateFilter(tripState: CurrentTripItem().tripState);
+            await controller!.setFilter("way-marker-layer", filter);
+            await controller!.setFilter("good-road-way-marker-layer", filter);
             await _showEditHint();
           }
         } catch (e) {
@@ -404,25 +382,6 @@ class MapService {
     return;
   }
 
-  List<int> closestWaypoints(
-      {required List<Waypoint> waypoints, required Point point}) {
-    List<int> idx = [-1, -1];
-    List<double> distance = [999999999, 999999999];
-    for (int i = 0; i < waypoints.length; i++) {
-      double gap = distanceBetween(startXY: waypoints[i].point, endXY: point);
-      if (gap < distance[0]) {
-        idx[1] = idx[0];
-        idx[0] = i;
-        distance[1] = distance[0];
-        distance[0] = gap;
-      } else if (gap < distance[1]) {
-        idx[1] = i;
-        distance[1] = gap;
-      }
-    }
-    return idx;
-  }
-
   /// getWaypointState() works out what's under the crosshair on each onIdle:
   ///   WaypointState.remove       crosshair is over an existing waypoint
   ///   WaypointState.extendStart  crosshair is beyond the start
@@ -435,43 +394,13 @@ class MapService {
   /// in the re-calculated route - so the router can't miss a waypoint the user
   /// has placed, avoiding the random re-routing of other route planners. To
   /// free the router the user deletes an anchor. The anchors are the leg where
-  /// the new waypoint adds the least distance (see _insertionLeg()).
+  /// the new waypoint adds the least distance (see insertionLeg()).
   ///
-  /// Each end is only judged against its neighbouring waypoint, not the other
-  /// end of the route. Comparing with the other end fails on a circular route,
-  /// where the start and end are close together:
-  ///   beyond the start: distance(crosshair, waypoint 2) >
-  ///                     distance(start, waypoint 2)
-  ///   beyond the end:   distance(crosshair, last but one) >
-  ///                     distance(end, last but one)
-  /// An end is considered when it's the waypoint nearest the crosshair, or
-  /// when the other end is nearest and it's next nearest. On a circular route
-  /// both ends are close together - often the same place - so checking only
-  /// the nearest would let the start always win. If both tests pass it's
-  /// WaypointState.extendBoth, and the user chooses: start, end or both.
+  /// An end is beyond the crosshair when it's the nearest part of the route to
+  /// it - see beyondEnds(). On a round trip the ends are the same place, so
+  /// it's WaypointState.extendBoth, and the one chip moves them together.
   /// It won't be right every time, but undo lets the user try again.
   ///
-
-  /// The leg - waypoints i and i + 1 - where adding point makes the least
-  /// detour: distance(i, point) + distance(point, i + 1) - distance(i, i + 1).
-  /// More reliable than the two nearest waypoints, which on a circular or
-  /// figure of eight route needn't be consecutive. Returns i.
-  int _insertionLeg({required List<Waypoint> waypoints, required Point point}) {
-    int leg = 0;
-    double leastDetour = double.infinity;
-    for (int i = 0; i < waypoints.length - 1; i++) {
-      double detour =
-          distanceBetween(startXY: waypoints[i].point, endXY: point) +
-              distanceBetween(startXY: point, endXY: waypoints[i + 1].point) -
-              distanceBetween(
-                  startXY: waypoints[i].point, endXY: waypoints[i + 1].point);
-      if (detour < leastDetour) {
-        leastDetour = detour;
-        leg = i;
-      }
-    }
-    return leg;
-  }
 
   bool _hinting = false; // the Status Bar is showing _showEditHint()'s hint
 
@@ -510,7 +439,7 @@ class MapService {
       WaypointState.extendEnd when trip.tripState == TripState.editing =>
         'Extend the end - a new last waypoint here',
       WaypointState.extendBoth when trip.tripState == TripState.editing =>
-        'Extend the start, the end, or both - from and back to here',
+        'Extend the start and end - the trip goes from here and back',
       _ => waypoints.isEmpty
           ? 'Waypoint - the start here'
           : 'Waypoint - waypoint ${waypoints.where((w) => !w.revisit).length + 1} here',
@@ -521,55 +450,39 @@ class MapService {
   }
 
   Future<void> getWaypointState() async {
-    Map<String, dynamic> waypointData = await waypointTargetted();
-    int index = waypointData['index'];
-    CurrentTripItem().waypointIndex = index;
-    LatLng targetLatLng = controller!.cameraPosition!.target;
+    final CameraPosition camera = controller!.cameraPosition!;
+    LatLng targetLatLng = camera.target;
     Point position = Point(targetLatLng.longitude, targetLatLng.latitude);
 
     List<Waypoint> waypoints = CurrentTripItem().routes.isEmpty
         ? []
         : CurrentTripItem().routes.first.waypoints;
-    List<int> nearest = closestWaypoints(waypoints: waypoints, point: position);
-    // nearest[0] is closer than nearest[1]
+    // Great road start / end are offered where the crosshair is on the route
+    // (within about 18 pixels of its line)
+    CurrentTripItem().overRoute = CurrentTripItem().routes.isNotEmpty &&
+        metresFromLine(CurrentTripItem().routes.first.lines, position) <=
+            18 * 78271.5 * cos(position.y * pi / 180) / pow(2, camera.zoom);
+    // (in great road mode the chip only ever adds)
+    CurrentTripItem().waypointIndex = CurrentTripItem().isGoodRoad
+        ? -1
+        : waypointUnder(
+            waypoints: waypoints, target: targetLatLng, zoom: camera.zoom);
     WaypointState state = WaypointState.none;
 
     if (CurrentTripItem().waypointIndex > -1) {
       state = WaypointState.remove;
     } else if (waypoints.length > 1) {
-      int last = waypoints.length - 1;
-      // nearest[0] is the closest waypoint to target, nearest[1] the next.
-      // An end counts if it's the closest, or the other end is closest and
-      // it's next - the ends are close together, as on a circular route
-      bool nearStart =
-          nearest[0] == 0 || (nearest[0] == last && nearest[1] == 0);
-      bool nearEnd =
-          nearest[0] == last || (nearest[0] == 0 && nearest[1] == last);
-
-      /// Further from waypoint 2 than the start is
-      bool beyondStart = nearStart &&
-          distanceBetween(startXY: waypoints[1].point, endXY: position) >
-              distanceBetween(
-                  startXY: waypoints[0].point, endXY: waypoints[1].point);
-
-      /// Further from the last but one waypoint than the end is
-      bool beyondEnd = nearEnd &&
-          distanceBetween(startXY: waypoints[last - 1].point, endXY: position) >
-              distanceBetween(
-                  startXY: waypoints[last].point,
-                  endXY: waypoints[last - 1].point);
-
-      if (beyondStart && beyondEnd) {
-        // A round trip - the ends are close together, often the same place,
-        // so either could be meant: the chips offer start, end and both
-        state = WaypointState.extendBoth;
-      } else if (beyondStart) {
-        state = WaypointState.extendStart;
-      } else if (beyondEnd) {
-        state = WaypointState.extendEnd;
-      } else {
-        state = WaypointState.insert;
-      }
+      final ends = beyondEnds(
+          waypoints: waypoints,
+          line: CurrentTripItem().routes.first.lines,
+          target: position);
+      state = ends.start && ends.end
+          ? WaypointState.extendBoth
+          : ends.start
+              ? WaypointState.extendStart
+              : ends.end
+                  ? WaypointState.extendEnd
+                  : WaypointState.insert;
     }
     // Edit mode highlights (in the user's highlight colour):
     //   remove - the waypoint under the crosshair
@@ -581,7 +494,10 @@ class MapService {
       if (state == WaypointState.remove) {
         highlighted = [CurrentTripItem().waypointIndex];
       } else if (state == WaypointState.insert) {
-        int leg = _insertionLeg(waypoints: waypoints, point: position);
+        int leg = insertionLeg(
+            waypoints: waypoints,
+            line: CurrentTripItem().routes.first.lines,
+            target: position);
         highlighted = [leg, leg + 1];
       }
     }
@@ -603,10 +519,10 @@ class MapService {
   /// browser whose location prompt isn't answered, or a computer with its
   /// location switched off. Without a limit getCurrentPosition() waits for
   /// ever, and the app waited with it on the splash screen.
-  Future<Position?> currentPositionOrNull() async {
+  Future<Position?> currentPositionOrNull({LocationSettings? settings}) async {
     try {
       return await Geolocator.getCurrentPosition(
-          locationSettings:
+          locationSettings: settings ??
               const LocationSettings(timeLimit: Duration(seconds: 10)));
     } catch (e) {
       developer.log('No location: ${e.toString()}', name: 'error');
@@ -628,9 +544,7 @@ class MapService {
           styleString: _styleString,
           compassViewPosition: CompassViewPosition.topLeft,
           onMapCreated: onMapUpdated,
-          initialCameraPosition: hasPosition
-              ? CameraPosition(target: currentPosition, zoom: 11)
-              : britain,
+          initialCameraPosition: _startingView(),
           trackCameraPosition: true,
           onCameraMove: onCameraMove,
           onMapClick: onTap,
@@ -714,7 +628,7 @@ class MapService {
         await controller?.moveCamera(
           CameraUpdate.newLatLngZoom(
             currentPosition,
-            12.0,
+            startZoom,
           ),
         );
       }
@@ -844,6 +758,9 @@ class MapService {
         developer.log('No last position: ${e.toString()}', name: 'error');
       }
     }
+    // Failing that, where the user was last time (a browser's fix can be
+    // slow or fail, which left the whole country showing)
+    _currentPosition ??= await _lastPosition();
     // The app doesn't wait for the location: the prompt may not be answered
     // for a while (a browser's is easy to miss), and a fix can take seconds
     unawaited(locate());
@@ -854,6 +771,85 @@ class MapService {
   static const CameraPosition britain =
       CameraPosition(target: LatLng(54.0, -2.5), zoom: 5);
 
+  /// How close the map starts, round the user
+  static const double startZoom = 10;
+
+  /// Where the map was made to start (_startingView())
+  LatLng _startedAt = britain.target;
+
+  CameraPosition _startingView() {
+    final CameraPosition view = hasPosition
+        ? CameraPosition(target: currentPosition, zoom: startZoom)
+        : britain;
+    _startedAt = view.target;
+    return view;
+  }
+
+  Future<LatLng?> _lastPosition() async {
+    try {
+      final List<double>? last = await UserRepository().getPosition();
+      return last == null ? null : LatLng(last[0], last[1]);
+    } catch (e) {
+      developer.log('_lastPosition(): ${e.toString()}', name: 'error');
+      return null;
+    }
+  }
+
+  /// The user's here - kept for where the map starts next time
+  void _remember(LatLng position) {
+    _currentPosition = position;
+    unawaited(UserRepository()
+        .savePosition(position.latitude, position.longitude)
+        .catchError((e) {
+      developer.log('_remember(): ${e.toString()}', name: 'error');
+    }));
+  }
+
+  /// Create manually: the crosshair where the user is, as most trips start
+  /// there - unless a waypoint has been placed while the fix was coming
+  Future<void> showWhereTripStarts() async {
+    final String trip = CurrentTripItem().uri;
+    final Position? position = await currentPositionOrNull();
+    if (position != null) {
+      _remember(LatLng(position.latitude, position.longitude));
+    }
+    final CameraPosition? camera = controller?.cameraPosition;
+    if (camera == null ||
+        !hasPosition ||
+        CurrentTripItem().uri != trip ||
+        CurrentTripItem().routes.any((r) => r.waypoints.isNotEmpty)) {
+      return;
+    }
+    try {
+      await controller!.animateCamera(
+          CameraUpdate.newLatLngZoom(currentPosition, max(camera.zoom, 14)),
+          duration: const Duration(seconds: 1));
+    } catch (e) {
+      developer.log('showWhereTripStarts(): ${e.toString()}', name: 'error');
+    }
+  }
+
+  /// Published and Explore don't open on the whole country if it's known
+  /// where the user is - a fix can come before the map is there to move
+  Future<void> _showWhereUserIs() async {
+    final CameraPosition? camera = controller?.cameraPosition;
+    if (camera == null ||
+        !hasPosition ||
+        CurrentTripItem().pointsOfInterest.isNotEmpty ||
+        camera.zoom > britain.zoom + 0.1 ||
+        (camera.target.latitude - britain.target.latitude).abs() > 0.5 ||
+        (camera.target.longitude - britain.target.longitude).abs() > 0.5) {
+      return;
+    }
+    try {
+      await controller!
+          .moveCamera(CameraUpdate.newLatLngZoom(currentPosition, startZoom))
+          .timeout(const Duration(seconds: 3), onTimeout: () => null);
+    } catch (e) {
+      developer.log('_showWhereUserIs(): ${e.toString()}', name: 'error');
+    }
+  }
+
   /// Asks for the user's position, and when the first fix comes moves the
   /// map there - unless they've moved it already, or a trip is on it.
   /// Refused, switched off or never answered, the map stays where it is.
@@ -863,19 +859,25 @@ class MapService {
     } catch (e) {
       developer.log('Location permission: ${e.toString()}', name: 'error');
     }
-    Position? position = await currentPositionOrNull();
+    // a browser may give one it already has - a new one can take too long
+    Position? position = await currentPositionOrNull(
+        settings: kIsWeb
+            ? WebSettings(
+                maximumAge: const Duration(minutes: 10),
+                timeLimit: const Duration(seconds: 20))
+            : null);
     if (position == null) return;
-    LatLng? start = _currentPosition;
-    _currentPosition = LatLng(position.latitude, position.longitude);
+    _remember(LatLng(position.latitude, position.longitude));
     MapLibreMapController map = await mapFuture; // the map page may come later
     LatLng? showing = map.cameraPosition?.target;
-    LatLng expected = start ?? britain.target;
+    LatLng expected = _startedAt;
     bool untouched = showing == null ||
         ((showing.latitude - expected.latitude).abs() < 0.01 &&
             (showing.longitude - expected.longitude).abs() < 0.01);
     if (untouched && CurrentTripItem().pointsOfInterest.isEmpty) {
-      await map.animateCamera(CameraUpdate.newLatLngZoom(_currentPosition!, 11),
-          duration: const Duration(seconds: 2));
+      // at once: a page setting itself up stopped a slow flight part way
+      await map
+          .moveCamera(CameraUpdate.newLatLngZoom(_currentPosition!, startZoom));
     }
   }
 
@@ -896,7 +898,7 @@ class MapService {
   }
 
   void setPosition({required LatLng latLng}) {
-    _currentPosition = latLng;
+    _remember(latLng);
   }
 
   void setBounds({required LatLngBounds bounds}) {
@@ -981,7 +983,7 @@ class MapService {
           // height is the open height
           Future.delayed(
               Duration(milliseconds: kIsWeb ? 50 : 600),
-              () => showInView(LatLng(
+              () => showPublishedAt(LatLng(
                   points.first[1].toDouble(), points.first[0].toDouble())));
         }
       }
@@ -999,68 +1001,74 @@ class MapService {
         onGetDownload: (index, name) => {},
         imageRepository: _tripImageRepository);
 
-    _tripRequest ??= TripRequest(
-        onUpdated: (_) => {},
-        onGetDetails: (_) => {},
-        imageRepository: _tripImageRepository);
     Position? position = await currentPositionOrNull();
     if (position != null) {
-      _currentPosition = LatLng(position.latitude, position.longitude);
+      _remember(LatLng(position.latitude, position.longitude));
     }
   }
 
   Function(bool)? createTripOnMapIde;
 
-  /// Published's filters, for the view: the trip under the crosshair -
-  /// its route glows, and its label is drawn over any others (where trips
-  /// start from the same place only one label had room) - and every other
-  /// trip's label. (The labels were limited to the middle of the view
-  /// Published opened with, so went missing as the map moved; the glow was
-  /// on every trip near the middle.)
-  Future<void> _publishedFilters(LatLngBounds bounds) async {
-    List<String> highlighted = await _tripsUnderCrosshair();
-    // Only when the trip picked out changes: a symbol layer queried while
-    // it's laid out again after a filter change can throw, losing a tap
-    String key = highlighted.join(',');
-    if (key == _highlightedTrips) return;
-    _highlightedTrips = key;
-    controller!
-        .setFilter("route-marker-layer", publishedLabelsFilter(highlighted));
-    controller!.setFilter(publishedHighlightLabel,
-        publishedHighlightFilter(highlighted, 'shield'));
-    controller!.setFilter("good_roads_highlighted",
-        publishedHighlightFilter(highlighted, 'line'));
-    controller!.setFilter(
-        "roads_highlighted", fenceFilter(bounds: bounds, proportion: 0.6));
-  }
-
-  /// The trip picked out last (its uri, '' none) - null before any
-  String? _highlightedTrips;
-
-  /// The published trip whose route is under the crosshair - the nearest,
-  /// if more than one (where routes share a road, both labels were drawn
-  /// over each other). Within a few pixels, as a route is only a few wide.
-  Future<List<String>> _tripsUnderCrosshair() async {
-    try {
-      Point middle = mapMiddle;
-      for (double size in [8, 20]) {
-        List features = await controller!.queryRenderedFeaturesInRect(
-            Rect.fromCenter(
-                center: Offset(middle.x.toDouble(), middle.y.toDouble()),
-                width: size,
-                height: size),
-            ["planned_routes_highlighted"],
-            null);
-        for (var feature in features) {
-          String uri = '${feature['properties']?['uri'] ?? ''}';
-          if (uri.isNotEmpty) return [uri];
-        }
-      }
-    } catch (e) {
-      developer.log('_tripsUnderCrosshair(): ${e.toString()}', name: 'error');
+  /// Published, for the view: the trip under the crosshair is picked out -
+  /// its route stands out, and its label is on it at the crosshair, so it's
+  /// in view wherever the trip starts. Every other trip keeps its label at its
+  /// start. (publishedHighlightLayers())
+  ///
+  /// With none under the crosshair, a trip whose details are open has its
+  /// route picked out - opening one can move the map off it. Not its label,
+  /// which would cover what's shown of it.
+  Future<void> _publishedFilters() async {
+    // before the style's layers are there, there's nothing to filter - and
+    // the next time the map's still, it's done
+    final CameraPosition? camera = controller?.cameraPosition;
+    if (!_styleCompleter.isCompleted || camera == null) return;
+    // The trip open in the list. Where it shares the road under the crosshair
+    // with others - two starting at one place, say - it's the one picked out
+    final String open = _drivesRequest?.openTrip ?? '';
+    PickedTrip? picked = _drivesRequest?.tripAt(camera.target, camera.zoom,
+        current: open.isNotEmpty ? open : _highlightedTrip ?? '');
+    // with nothing under the crosshair, the open one
+    if (picked == null && open.isNotEmpty) {
+      picked =
+          _drivesRequest!.labelOf(open, await controller!.getVisibleRegion());
     }
-    return [];
+    final String labelled = picked?.uri ?? '';
+    final String route = picked?.uri ?? open;
+    // Only on a change: a symbol layer queried while it's laid out again
+    // after a filter change can throw, losing a tap
+    if (labelled != _highlightedTrip) {
+      _highlightedTrip = labelled;
+      await controller!.setFilter("route-marker-layer",
+          publishedLabelsFilter([if (labelled.isNotEmpty) labelled]));
+    }
+    if (route != _highlightedRoute) {
+      _highlightedRoute = route;
+      for (String layer in publishedHighlightLineLayers) {
+        await controller!.setFilter(layer,
+            publishedHighlightFilter([if (route.isNotEmpty) route], 'line'));
+      }
+    }
+    // The label moves along the route with the crosshair (the colour's the
+    // user's, which may have been changed)
+    final String at = picked == null
+        ? ''
+        : '$labelled ${picked.point} ${picked.label['properties']?['color']}';
+    if (at != _highlightLabelAt) {
+      _highlightLabelAt = at;
+      await controller!.setGeoJsonSource(publishedHighlightSource, {
+        "type": "FeatureCollection",
+        "features": [if (picked != null) picked.label]
+      });
+    }
   }
+
+  /// The trip whose label is at the crosshair, and the one whose route is
+  /// picked out (uris, '' none) - null before any
+  String? _highlightedTrip;
+  String? _highlightedRoute;
+
+  /// Where its label is - null if it must be set again
+  String? _highlightLabelAt;
 
   /// A trip just published: the next time Published opens, the map shows
   /// it, fetched again (see initialiseTrips())
@@ -1069,31 +1077,167 @@ class MapService {
   void tripPublished(MyTripItem trip) {
     _justPublished = trip;
     _drivesRequest?.invalidate();
-    _publishedGreatRoads = null; // its great roads, on Explore
+    _publishedPlaces = null; // its great roads and highlights, on Explore
   }
 
-  /// The great roads in published trips - fetched once, and again after
-  /// publishing. All of them: the API doesn't use the view yet.
-  List? _publishedGreatRoads;
+  /// Explore: a tap on a published point of interest's or great road's shield
+  /// says what it is, and offers to include it in the trip being planned
+  Future<void> _exploreOnTap(tap) async {
+    try {
+      var found = await controller!.queryRenderedFeatures(
+          tap, [publishedPlaces], null);
+      if (found.isEmpty) {
+        Point p = tap as Point;
+        found = await controller!.queryRenderedFeaturesInRect(
+            Rect.fromCenter(
+                center: Offset(p.x.toDouble(), p.y.toDouble()),
+                width: 24,
+                height: 24),
+            [publishedPlaces],
+            null);
+      }
+      if (found.isEmpty) return;
+      final Map place = Map.from(found.first['properties'] ?? {});
+      final BuildContext? context = rootNavigatorKey.currentContext;
+      if (context == null) return;
+      final String uri = '${place['uri']}';
+      List<List<double>> line = [];
+      Point at = const Point(0, 0);
+      if (place['kind'] == 'road') {
+        line = _lineOf(uri);
+      } else {
+        final List coordinates = found.first['geometry']?['coordinates'] ?? [];
+        if (coordinates.length >= 2) {
+          at = Point((coordinates[0] as num).toDouble(),
+              (coordinates[1] as num).toDouble());
+        }
+      }
+      final String note = place['kind'] == 'road'
+          ? CurrentTripItem().roadPlacementNote(line)
+          : '';
+      if (!context.mounted ||
+          !await showPublishedPlace(context, place, note: note)) {
+        return;
+      }
+      final String? why = await CurrentTripItem()
+          .includePublished(place: place, at: at, line: line);
+      if (why != null) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(content: Text(why), duration: const Duration(seconds: 4)));
+      }
+    } catch (e) {
+      developer.log('_exploreOnTap(): ${e.toString()}', name: 'error');
+    }
+  }
+
+  /// A published great road's line, [longitude, latitude] points
+  List<List<double>> _lineOf(String uri) {
+    for (var feature in _publishedPlaces ?? const []) {
+      // (the server gives the shields the lines' top level group too)
+      if (feature['properties']?['group'] != 'line' ||
+          feature['properties']?['uri'] != uri) {
+        continue;
+      }
+      dynamic geometry = feature['geometry'];
+      if (geometry is String) geometry = jsonDecode(geometry);
+      dynamic coordinates = geometry?['coordinates'] ?? [];
+      // a MultiLineString is lines of points
+      while (coordinates is List &&
+          coordinates.isNotEmpty &&
+          coordinates.first is List &&
+          coordinates.first.first is List) {
+        coordinates = [for (var part in coordinates) ...part];
+      }
+      return [
+        for (var point in coordinates)
+          [(point[0] as num).toDouble(), (point[1] as num).toDouble()]
+      ];
+    }
+    return [];
+  }
+
+  /// A published trip has been rated - its label on the map shows it now
+  Future<void> tripRated(String uri, double average, int count) async =>
+      _drivesRequest?.rated(uri, average, count);
+
+  /// A point of interest has been rated - fetched again, so its shield
+  /// shows it now
+  Future<void> placeRated() async {
+    _publishedPlaces = null;
+    if (_placesShown) await showPublishedPlaces();
+  }
+
+  /// The great roads and points of interest in published trips - fetched
+  /// once, and again after publishing. All of them: the API doesn't use the
+  /// view yet.
+  List? _publishedPlaces;
+
+  // Explore is showing them - and what it last drew, so the map is only
+  // changed when a shield moves
+  bool _placesShown = false;
+  String _placesDrawn = '';
+
+  /// The published places for where the map is now: a great road has one
+  /// shield, near the middle of the view
+  Future<void> _drawPublishedPlaces() async {
+    if (!_placesShown || _publishedPlaces == null || controller == null) {
+      return;
+    }
+    try {
+      LatLngBounds view = await controller!.getVisibleRegion();
+      if (!_placesShown) return;
+      List<Map<String, dynamic>> features = shieldsForView(
+          List<Map<String, dynamic>>.from(_publishedPlaces!),
+          south: view.southwest.latitude,
+          west: view.southwest.longitude,
+          north: view.northeast.latitude,
+          east: view.northeast.longitude,
+          // the trip's own great roads have their shields already
+          shown: {
+            for (PointOfInterest poi in CurrentTripItem().pointsOfInterest)
+              if (poi.type == 13) poi.name.trim().toLowerCase()
+          });
+      String drawing = jsonEncode(features);
+      if (drawing == _placesDrawn) return;
+      _placesDrawn = drawing;
+      await controller?.setGeoJsonSource(publishedPlacesSource,
+          {"type": "FeatureCollection", "features": features});
+    } catch (e) {
+      developer.log('_drawPublishedPlaces(): ${e.toString()}', name: 'error');
+    }
+  }
+
+  /// Off the map while a trip's picture is taken - it's of the trip
+  Future<void> hidePublishedPlaces() async {
+    _placesShown = false;
+    _placesDrawn = '';
+    try {
+      await controller?.setGeoJsonSource(publishedPlacesSource,
+          {"type": "FeatureCollection", "features": []});
+    } catch (e) {
+      developer.log('hidePublishedPlaces(): ${e.toString()}', name: 'error');
+    }
+  }
 
   /// Explore shows them, so a trip can be planned along them
-  Future<void> _showPublishedGreatRoads() async {
+  Future<void> showPublishedPlaces() async {
     try {
-      if (_publishedGreatRoads == null) {
-        dynamic geoJson = await getGoodRoadsGeoJson();
-        var data = geoJson is String ? jsonDecode(geoJson) : null;
-        if (data is! Map) return; // not reached - tried again next time
-        _publishedGreatRoads = [
-          for (var feature in data['features'] ?? [])
-            if (feature['group'] == 'line') feature
-        ];
+      if (_publishedPlaces == null) {
+        dynamic roads = await getGoodRoadsGeoJson();
+        dynamic places = await getPointsOfInterestGeoJson();
+        var lines = roads is String ? jsonDecode(roads) : null;
+        var points = places is String ? jsonDecode(places) : null;
+        // not reached - tried again next time
+        if (lines is! Map || points is! Map) return;
+        _publishedPlaces = publishedPlacesToGeoJson(
+            lines['features'] ?? [], points['features'] ?? []);
       }
       if (_page != 2) return; // Published opened meanwhile
-      await controller?.setGeoJsonSource(publishedGreatRoadSource,
-          {"type": "FeatureCollection", "features": _publishedGreatRoads});
+      _placesShown = true;
+      _placesDrawn = '';
+      await _drawPublishedPlaces();
     } catch (e) {
-      developer.log('_showPublishedGreatRoads(): ${e.toString()}',
-          name: 'error');
+      developer.log('showPublishedPlaces(): ${e.toString()}', name: 'error');
     }
   }
 
@@ -1119,8 +1263,8 @@ class MapService {
                   southwest: LatLng(south, west),
                   northeast: LatLng(north, east)),
               // on the web, clear of the SideDrawer, which opens over the
-              // left of the map
-              left: 40 + (kIsWeb ? mapWidth * 0.4 : 0),
+              // left of the map - but on a phone it covers all of it
+              left: 40 + (kIsWeb && !compactWeb ? mapWidth * 0.4 : 0),
               top: 40,
               right: 80,
               bottom: 40))
@@ -1139,21 +1283,15 @@ class MapService {
         LatLngBounds bounds = await controller!.getVisibleRegion();
         double zoom = controller!.cameraPosition!.zoom;
 
-        /// DrivesRequest cache keeps track of api data updating the map and the drawers
-
+        // Published's trips, for what's in view. Explore's great roads and
+        // points of interest are all fetched at once (_showPublishedPlaces())
         if (page == 1) {
-          // 1 = trips / published  2 = createTrip / explore
           await _drivesRequest!.update(
               bounds: bounds,
               zoom: zoom,
               force: force); //  _bottomDrawerController.itemsCount() == 0);
-        } else {
-          /// _tripRequests the Published cache _tripRequest keeps track of the data required
-          /// as the user moves the map or changes the zoom. It redraws the geoJson features
-          /// on the map to correspond to the data.
-          await _tripRequest!.update(bounds: bounds, zoom: zoom);
+          await _publishedFilters();
         }
-        if (page == 1) await _publishedFilters(bounds);
         await controller!.animateCamera(CameraUpdate.zoomBy(0.000001));
       } catch (e) {
         developer.log(
@@ -1172,6 +1310,9 @@ class MapService {
   /// and points of interest showed over the published trips
   /// A published trip opened on Published: its waypoints and points of
   /// interest on the map (publishedTripLayers()) - or, with none, none
+  /// The published trip whose tile is open ('' none)
+  String get openPublishedTrip => _drivesRequest?.openTrip ?? '';
+
   Future<void> showPublishedTrip(MyTripItem? trip) async {
     // kept in the drawer's list while it's open, whatever the view
     _drivesRequest?.openTrip = trip?.uri ?? '';
@@ -1181,16 +1322,27 @@ class MapService {
           trip == null
               ? {"type": "FeatureCollection", "features": []}
               : publishedTripToGeoJson(trip));
+      if (_page == 1) await _publishedFilters(); // its route picked out
     } catch (e) {
       developer.log('showPublishedTrip(): ${e.toString()}', name: 'error');
     }
   }
 
+  /// [trip]'s tile has closed - nothing to do if another has been opened
+  Future<void> hidePublishedTrip(MyTripItem trip) async {
+    if ((_drivesRequest?.openTrip ?? trip.uri) == trip.uri) {
+      await showPublishedTrip(null);
+    }
+  }
+
   Future<void> clearGeoJson() async {
+    _placesShown = false;
+    _placesDrawn = '';
     for (String source in [
       'published-data',
       publishedTripSource,
-      publishedGreatRoadSource,
+      publishedPlacesSource,
+      publishedHighlightSource,
       ...mapSources.keys
     ]) {
       try {
@@ -1205,7 +1357,10 @@ class MapService {
 
   Future<bool> initialiseTrips() async {
     // Explore changes the label filter - set Published's again
-    _highlightedTrips = null;
+    _highlightedTrip = null;
+    _highlightedRoute = null;
+    _highlightLabelAt = null;
+    _drivesRequest?.openTrip = ''; // a tile still open says so again
     if (kIsWeb) {
       // Replaced by the published trips once they've loaded
       await sideDrawerController!
@@ -1218,6 +1373,7 @@ class MapService {
     }
     _tripsOnMapUpdate(); // <-- Initialise the Trips cache
     await clearGeoJson();
+    await _showWhereUserIs();
     await _showJustPublished();
 
     await _tripsOnIdle(
@@ -1235,7 +1391,7 @@ class MapService {
     await clearGeoJson();
     // Draw the trip being planned again - Published cleared it
     await CurrentTripItem().refreshMap();
-    _showPublishedGreatRoads(); // not waited for
+    showPublishedPlaces(); // not waited for
     if (!kIsWeb) {
       // The trip's details, not Published's list - closed until wanted
       bottomDrawerController?.setContent(
@@ -1247,7 +1403,40 @@ class MapService {
       sideDrawerController!.setFixed(fixed: false);
       sideDrawerController!.close();
     } else {}
+    await _showWhereUserIs();
+    await _showLoadedTrip();
     return true;
+  }
+
+  /// The start of a trip just loaded, still to be shown (showLoadedTrip())
+  LatLng? _loadedStart;
+
+  /// A trip just loaded is shown from its start at [loadedTripZoom] - and on
+  /// the web with its details open in the SideDrawer. Done when Explore has
+  /// set itself up (initialiseExplore()): moved before that, a map not made
+  /// yet, or still the size of a hidden page, showed the whole country.
+  void showLoadedTrip(LatLng? start) => _loadedStart = start;
+
+  static const double loadedTripZoom = 10;
+
+  Future<void> _showLoadedTrip() async {
+    final LatLng? start = _loadedStart;
+    _loadedStart = null;
+    if (start == null) return;
+    try {
+      await controller
+          ?.moveCamera(CameraUpdate.newLatLngZoom(start, loadedTripZoom))
+          .timeout(const Duration(seconds: 3), onTimeout: () => null);
+      // (a phone-sized window's drawer would cover the whole map)
+      if (kIsWeb && !compactWeb) {
+        sideDrawerController?.open();
+        // beside the drawer, once it has slid open
+        Future.delayed(
+            const Duration(milliseconds: 600), () => showInView(start));
+      }
+    } catch (e) {
+      developer.log('_showLoadedTrip(): ${e.toString()}', name: 'error');
+    }
   }
 
   /// GeoJson handling routines

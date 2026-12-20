@@ -1,4 +1,5 @@
 import 'dart:math';
+import '/services/settings_sync.dart';
 import 'dart:typed_data';
 import '../helpers/create_trip_helpers.dart' show getUuid;
 import '../classes/classes.dart' hide Position;
@@ -169,9 +170,15 @@ class _HandleCTFabsState extends State<HandleCTFabs> {
                           const SizedBox(
                             height: 10,
                           ),
-                          // How routes are worked out - for planning, so
-                          // not on Published
-                          if (NavigationService().page != 1) ...[
+                          // How routes are worked out - for Create manually
+                          // (and editing a route), not driving it
+                          if (NavigationService().page != 1 &&
+                              const [
+                                TripState.manual,
+                                TripState.manualStart,
+                                TripState.goodRoadStart,
+                                TripState.editing,
+                              ].contains(CurrentTripItem().tripState)) ...[
                             HelpTip(
                               helpKey: 'fab.preferences',
                               child: FloatingChecklist(
@@ -233,6 +240,7 @@ class _HandleCTFabsState extends State<HandleCTFabs> {
                                 onClose: (_) async {
                                   if (osmIncludingChange) {
                                     osmIncludingChange = false;
+                                    await saveSettings();
                                   }
                                 },
                               ),
@@ -280,23 +288,21 @@ class _HandleCTFabsState extends State<HandleCTFabs> {
                                   controller: teController,
                                   closedIcon: Icons.remove_road,
                                   openIcon: Icons.add_task_outlined,
-                                  onOpen: (_) => CurrentTripItem().saveState(),
+                                  // the great road ends when it's tapped,
+                                  // not when the memo's finished
+                                  onOpen: (_) => CurrentTripItem()
+                                    ..stopGreatRoad()
+                                    ..saveState(),
                                   onClose: (description, audio, images) =>
                                       updateRouteType(
                                           description: description,
-                                          sound: audio),
+                                          sound: audio,
+                                          images: images),
                                   fillColor: Colors.white,
                                   inputBorder: _width > _height
                                       ? OutlineInputBorder()
                                       : null,
-                                  hint: 'Description to edit later...',
-                                  suffix: IconButton(
-                                    onPressed: (() => (widget.update!(true))),
-                                    icon: Icon(
-                                      Icons.mic,
-                                      color: Colors.red,
-                                    ),
-                                  ),
+                                  hint: 'Say or type why it is great...',
                                 ),
                               ),
                               const SizedBox(
@@ -380,6 +386,15 @@ class _HandleCTFabsState extends State<HandleCTFabs> {
         point: CurrentTripItem().tripValues.position,
         description: description,
         sounds: audio);
+    await _addPhotos(pointOfInterest, images);
+    CurrentTripItem().pointsOfInterest.add(pointOfInterest);
+    CurrentTripItem().isSaved = false;
+    // Show its shield straight away (refreshMap() also micro-nudges)
+    await CurrentTripItem().refreshMap(change: MapUpdates.pointsOfInterest);
+  }
+
+  Future<void> _addPhotos(
+      PointOfInterest pointOfInterest, List<Uint8List> images) async {
     ImageRepository imageRepository = ImageRepository();
     for (Uint8List bytes in images) {
       try {
@@ -395,10 +410,6 @@ class _HandleCTFabsState extends State<HandleCTFabs> {
         debugPrint('Error saving point of interest image: ${e.toString()}');
       }
     }
-    CurrentTripItem().pointsOfInterest.add(pointOfInterest);
-    CurrentTripItem().isSaved = false;
-    // Show its shield straight away (refreshMap() also micro-nudges)
-    await CurrentTripItem().refreshMap(change: MapUpdates.pointsOfInterest);
   }
 
   /// Centres the map on where you are. It moves straight away to the last
@@ -432,9 +443,19 @@ class _HandleCTFabsState extends State<HandleCTFabs> {
     }
   }
 
-  void updateRouteType({String description = '', String sound = ''}) {
+  Future<void> updateRouteType(
+      {String description = '',
+      String sound = '',
+      List<Uint8List> images = const []}) async {
     if (CurrentTripItem().isGoodRoad) {
-      CurrentTripItem().goodRoadEnd(description: description, sounds: sound);
+      bool added = CurrentTripItem()
+          .goodRoadEnd(description: description, sounds: sound);
+      widget.update?.call(true); // the button to start another comes back
+      if (added) {
+        // Photos taken for it were dropped
+        await _addPhotos(CurrentTripItem().pointsOfInterest.last, images);
+        await CurrentTripItem().refreshMap();
+      }
     } else {
       CurrentTripItem().requestGreatRoad();
       if (widget.update != null) {

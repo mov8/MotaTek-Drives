@@ -7,7 +7,7 @@ import '/services/services.dart';
 import '/helpers/helpers.dart';
 import '../constants.dart';
 import 'package:go_router/go_router.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 
 class MyTripsController {
   _MyTripsScreenState? _myTripsScreenState;
@@ -94,8 +94,8 @@ class _MyTripsScreenState extends State<MyTrips> {
     sideBarItems(); // highlights the selected summary
   }
 
-  /// Web: the trips' summaries in the SideDrawer - or, with no trips, the
-  /// image and message filling it
+  /// Web: the trips' summaries in the SideDrawer - or, with no trips, a tile
+  /// saying so (the image and message are on the page)
   void sideBarItems() {
     if (!kIsWeb || !mounted || NavigationService().page != 3) return;
     if (_selected >= _myTripItems.length) _selected = 0;
@@ -122,6 +122,7 @@ class _MyTripsScreenState extends State<MyTrips> {
 
     CurrentTripItem().id = myTripItem.id;
     CurrentTripItem().uri = myTripItem.uri;
+    CurrentTripItem().added = myTripItem.added;
     CurrentTripItem().title = myTripItem.title;
     CurrentTripItem().subTitle = myTripItem.subTitle;
     CurrentTripItem().author = myTripItem.author;
@@ -165,13 +166,22 @@ class _MyTripsScreenState extends State<MyTrips> {
 
   Widget _getPortraitBody() {
     if (kIsWeb) {
-      // The summaries (or the no-trips message) are in the SideDrawer; the
-      // selected trip's details go to its right, like Home and Shop
-      if (_myTripItems.isEmpty) return const SizedBox.shrink();
+      // The summaries are in the SideDrawer; the selected trip's details go
+      // to its right, like Home and Shop - or, with no trips, the image and
+      // message, in the same panel
+      if (_myTripItems.isEmpty) {
+        return Padding(
+          padding: EdgeInsets.fromLTRB(webPageLeft(context) + 10, 5, 10, 5),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(10.0),
+            // ignore: prefer_const_constructors
+            child: MyTripsEmptyView(),
+          ),
+        );
+      }
       int index = _selected < _myTripItems.length ? _selected : 0;
       return Padding(
-        padding: EdgeInsets.fromLTRB(
-            MediaQuery.of(context).size.width * 0.38 + 10, 5, 10, 5),
+        padding: EdgeInsets.fromLTRB(webPageLeft(context) + 10, 5, 10, 5),
         child: SingleChildScrollView(
           child: MyTripTile(
             key: ValueKey(_myTripItems[index].uri),
@@ -186,7 +196,8 @@ class _MyTripsScreenState extends State<MyTrips> {
       );
     }
     if (_myTripItems.isEmpty) {
-      return const MyTripsEmptyView();
+      // ignore: prefer_const_constructors
+      return MyTripsEmptyView();
     }
     return ListView(
       children: [
@@ -244,38 +255,37 @@ class _MyTripsScreenState extends State<MyTrips> {
 }
 
 /// Shown when there are no saved trips - the whole screen on a phone, the
-/// whole SideDrawer on the web. Logged out it explains registering; logged
-/// in, how to save a trip.
+/// page beside the SideDrawer on the web. Logged out it explains registering; logged
+/// in, how to save a trip. Not to be made const: it would never be drawn again,
+/// and would go on offering to log in once they had.
 class MyTripsEmptyView extends StatelessWidget {
   const MyTripsEmptyView({super.key});
 
   @override
   Widget build(BuildContext context) {
-    List<String> lines = Setup().jwt.isEmpty
-        ? [
-            'My Drives allows you to build up a library of trips that you have enjoyed.',
-            'Registering in Drives ensures your saved trip details will be available to all your devices, otherwise trips can only be shared with other devices through the Drives WiFi import export facility.',
-            'Registering allows you to publish your trips, for your friends or other people to enjoy.',
-            'Registering helps when members of a club, or a group of friends want to follow the trip together.',
-            'Registering gives in-app messaging and real-time group location tracking.',
-            'Tap the button below to log in.',
-          ]
-        : [
-            "You haven't saved any trips yet.",
-            'Saving trips allows you to keep your own private library of trips stored on your device.',
-            'To save a trip go to the explore screen, enter the waypoints for the trip and any photos. Tap the Save Trip button and it will be saved in this screen as a personal trip.',
-            'Any trips you have saved can be published, for your friends or other people to enjoy.',
-            'Saved trips can be edited, new images added, and saved again as a personal trip.',
-          ];
+    final bool loggedOut = Setup().jwt.isEmpty;
     return PageEmptyView(
-      image: 'assets/images/scenery.png',
-      lines: lines,
-      buttonLabel: Setup().jwt.isEmpty ? 'Register Now' : null,
+      icon: Icons.route_outlined,
+      heading: loggedOut ? 'Your library of trips' : 'No saved trips yet',
+      lines: loggedOut
+          ? const [
+              'Keep the trips you enjoy, to drive again or add photos to.',
+              "Register - it's free - to publish trips, drive with a group "
+                  'and send messages.',
+            ]
+          : const [
+              'Plan a trip in Explore, then tap Save Trip to keep it here.',
+              'You can edit saved trips, add photos, and publish them for '
+                  'others to enjoy.',
+            ],
+      buttonLabel: loggedOut ? 'Log in or register' : null,
       onButton: () => kIsWeb
           ? MapService()
               .sideDrawerController
               ?.setContent(content: BottomDrawerItems.login)
-          : context.push('/login'),
+          : context
+              .push('/login')
+              .then((_) => MapService().myTripsController?.refresh()),
     );
   }
 }

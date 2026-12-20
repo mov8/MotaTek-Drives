@@ -1,5 +1,6 @@
 import 'package:universal_io/universal_io.dart';
 import 'dart:collection';
+import 'dart:math' show Point;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import '/constants.dart';
@@ -9,10 +10,11 @@ import '/classes/classes.dart';
 import '/models/other_models.dart';
 import '/services/services.dart';
 import 'package:audioplayers/audioplayers.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:maplibre_gl/maplibre_gl.dart';
 import '/screens/dialogs.dart' show cantRateDialog;
 import '/theme.dart';
+import '/classes/chip_shortcuts.dart';
 
 /// An example of a widget with a controller.
 /// The controller allows to the widget to be controlled externally
@@ -193,6 +195,8 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
     _textEditingControllerName.text = widget.pointOfInterest.name;
     _textEditingControllerDescription.text = widget.pointOfInterest.description;
     _expandController = ExpansibleController();
+    // opened as it's built, which onExpansionChanged doesn't say
+    _open.value = canEdit && widget.expanded;
     _typeIcon = getTypeIcon();
     _typeName = getTitle();
   }
@@ -256,40 +260,59 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
           controller: _expandController,
           title: ValueListenableBuilder<bool>(
             valueListenable: _open,
-            builder: (context, open, _) => DropdownMenu(
-              dropdownMenuEntries: getDropdownMenuItems(),
-              textStyle:
-                  textStyle(context: context, color: Colors.black, size: 2),
-              initialSelection: widget.pointOfInterest.type
-                  .toString(), //New point of interest',
-              selectOnly: true,
-              onSelected: (selected) {
-                int id = 15;
-                fn2.requestFocus();
-                try {
-                  id = int.parse(selected ?? '15');
-                } catch (e) {
-                  developer.log('error: ${e.toString()}', name: 'error');
-                }
-                setState(() => widget.pointOfInterest.type = id);
-              },
-              menuHeight: 200,
-              // Closed, just the type, as a title - the box round it looked
-              // odd on a closed tile
-              inputDecorationTheme: open
-                  ? null
-                  : const InputDecorationThemeData(
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none),
-              leadingIcon: Icon(
-                materialIcon(
-                    poiTypes[widget.pointOfInterest.type]['iconMaterial']),
-                color: Color(poiTypes[17]['colourMaterial']),
-              ),
+            builder: (context, open, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                DropdownMenu(
+                  dropdownMenuEntries: getDropdownMenuItems(),
+                  textStyle:
+                      textStyle(context: context, color: Colors.black, size: 2),
+                  initialSelection: widget.pointOfInterest.type
+                      .toString(), //New point of interest',
+                  selectOnly: true,
+                  onSelected: (selected) {
+                    int id = 15;
+                    fn2.requestFocus();
+                    try {
+                      id = int.parse(selected ?? '15');
+                    } catch (e) {
+                      developer.log('error: ${e.toString()}', name: 'error');
+                    }
+                    setState(() => widget.pointOfInterest.type = id);
+                  },
+                  menuHeight: 200,
+                  // Closed, just the type, as a title - the box round it looked
+                  // odd on a closed tile
+                  inputDecorationTheme: open
+                      ? null
+                      : const InputDecorationThemeData(
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none),
+                  leadingIcon: Icon(
+                    materialIcon(
+                        poiTypes[widget.pointOfInterest.type]['iconMaterial']),
+                    color: Color(poiTypes[17]['colourMaterial']),
+                  ),
+                ),
+                // Its name too, closed - open, it's in the field below
+                if (!open && widget.pointOfInterest.name.isNotEmpty)
+                  Padding(
+                    // in line with the type, past its icon
+                    padding: const EdgeInsets.only(left: 48, bottom: 4),
+                    child: Text(widget.pointOfInterest.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style:
+                            titleStyle(context: context, color: Colors.black)),
+                  ),
+              ],
             ),
           ),
           onExpansionChanged: (value) {
+            // (not the one opened as it's built - just added, under the
+            // crosshair already)
+            if (value && !widget.expanded) _showOnMap();
             _expanded =
                 value; // <-- Important allows ExpansionController to work
             // after this frame - it's also called while the tile is built
@@ -312,14 +335,8 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
                 decoration: InputDecoration(
                   border: OutlineInputBorder(),
                   hintText: prompts["name_hint"][promptIndex],
-                  hintStyle: hintStyle(context: context),
                   labelText: prompts["name_label"][promptIndex],
-                  labelStyle: labelStyle(
-                    context: context,
-                  ),
                 ),
-                style:
-                    textStyle(context: context, color: Colors.black, size: 3),
                 autovalidateMode: AutovalidateMode.onUserInteraction,
                 onChanged: (value) => widget.pointOfInterest.name = value,
                 onFieldSubmitted: (text) {
@@ -346,16 +363,13 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
                       decoration: canEdit
                           ? InputDecoration(
                               border: OutlineInputBorder(),
+                              alignLabelWithHint: true,
                               hintText: prompts["description_hint"]
                                   [promptIndex],
-                              hintStyle: hintStyle(context: context),
                               labelText: prompts["description_label"]
                                   [promptIndex],
-                              labelStyle: labelStyle(context: context),
                             )
                           : null,
-                      style: textStyle(
-                          context: context, color: Colors.black, size: 3),
                       autovalidateMode: AutovalidateMode.onUserInteraction,
                       onChanged: (text) =>
                           widget.pointOfInterest.description = text,
@@ -367,27 +381,38 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
                 ),
               ],
             ),
-            Row(
-              children: [
-                Expanded(
-                  flex: 7,
-                  child: imageChip(),
-                ),
-                Expanded(
-                  flex: 7,
-                  child: memoChip(),
-                ),
-                Expanded(
-                  flex: 7,
-                  child: deleteChip(),
-                ),
+            // on the web: I, M, D (or C, Cancel) and S or P, while it's open
+            ChipShortcuts.forPanel(
+              shortcuts: {
+                'i': () async => loadImage(index),
+                'm': () async => _toggleMemo(),
+                _deleteKey: _deleteByKey,
                 // Only registered users can publish a great road
                 if (promptIndex == 1 || Setup().jwt.isNotEmpty)
+                  _saveKey: () async => _saveChanges(),
+              },
+              child: Row(
+                children: [
                   Expanded(
-                    flex: 6,
-                    child: saveChip(),
+                    flex: 7,
+                    child: imageChip(),
                   ),
-              ],
+                  Expanded(
+                    flex: 7,
+                    child: memoChip(),
+                  ),
+                  Expanded(
+                    flex: 7,
+                    child: deleteChip(),
+                  ),
+                  // Only registered users can publish a great road
+                  if (promptIndex == 1 || Setup().jwt.isNotEmpty)
+                    Expanded(
+                      flex: 6,
+                      child: saveChip(),
+                    ),
+                ],
+              ),
             ),
             SizedBox(
               height: 30,
@@ -422,6 +447,14 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
       developer.log('error getting poiTile: ${e.toString()}', name: 'error');
     }
     return Text('SNAFU');
+  }
+
+  /// The map moved so this point of interest is under the crosshair
+  void _showOnMap() {
+    final Point point = widget.pointOfInterest.point;
+    if (point.x == 0 && point.y == 0) return;
+    MapService()
+        .showUnderCrosshair(LatLng(point.y.toDouble(), point.x.toDouble()));
   }
 
   void updateImages(url) {
@@ -479,6 +512,22 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
     return _typeIcon;
   }
 
+  /// What it is - read only; editing, it's the dropdown
+  Widget _typeLine() {
+    final Map type = poiTypes[widget.pointOfInterest.type];
+    return Row(
+      children: [
+        Icon(materialIcon(type['iconMaterial']),
+            color: Color(poiTypes[17]['colourMaterial'])),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text('${type['name']}',
+              style: textStyle(context: context, color: Colors.black, size: 2)),
+        ),
+      ],
+    );
+  }
+
   Widget unEditableTile() {
     return RrExpansionTile(
       context: context, // round the corners
@@ -488,13 +537,11 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            _typeLine(),
             Align(
               alignment: AlignmentDirectional.topStart,
               child: Text(widget.pointOfInterest.name,
-                  style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: titleStyle(context: context, color: Colors.black),
                   textAlign: TextAlign.left),
             ),
             Row(
@@ -512,15 +559,33 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
                 flex: 1,
                 child: Align(
                   alignment: Alignment.bottomLeft,
-                  child: Text('N/A', style: const TextStyle(fontSize: 14)),
+                  child: Text(
+                      widget.pointOfInterest.scored == 0
+                          ? 'Not rated yet'
+                          : '(${widget.pointOfInterest.scored})',
+                      style: const TextStyle(fontSize: 14)),
                 ),
               ),
             ]),
           ],
         ),
-        initiallyExpanded: widget.pointOfInterest.name.isEmpty ||
+        onExpansionChanged: (open) {
+          if (open) _showOnMap();
+        },
+        initiallyExpanded: widget.expanded ||
+            widget.pointOfInterest.name.isEmpty ||
             widget.pointOfInterest.description.isEmpty,
         children: [
+          // its voice memo can still be heard
+          if (widget.pointOfInterest.sounds.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                icon: const Icon(Icons.volume_up),
+                label: const Text('Play memo'),
+                onPressed: _play,
+              ),
+            ),
           SingleChildScrollView(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(5, 15, 5, 10),
@@ -529,18 +594,15 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.start,
                   children: <Widget>[
-                    const Align(
+                    Align(
                       alignment: Alignment.topLeft,
                       child: Padding(
-                        padding: EdgeInsets.fromLTRB(10, 0, 0, 0),
-                        child: Text(
-                          'Description:',
-                          style: TextStyle(
-                              color: Colors.black,
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                              decoration: TextDecoration.underline),
-                        ),
+                        padding: const EdgeInsets.fromLTRB(10, 0, 0, 0),
+                        child: Text('Description',
+                            style: titleStyle(
+                                context: context,
+                                color: Colors.black,
+                                size: 3)),
                       ),
                     ),
                     Row(
@@ -552,8 +614,8 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
                               widget.pointOfInterest.description,
                               // black - white was hard to read on the light
                               // blue the trip's details give it
-                              style:
-                                  TextStyle(fontSize: 18, color: Colors.black),
+                              style: textStyle(
+                                  context: context, color: Colors.black),
                             ),
                           ),
                         ),
@@ -729,8 +791,9 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
 
   ActionChip imageChip() {
     return ActionChip(
-      label: Text(
+      label: ChipShortcuts.label(
         'Image',
+        'i',
         style: labelStyle(context: context, color: Colors.white, size: 3),
       ),
       avatar:
@@ -742,8 +805,9 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
 
   ActionChip memoChip() {
     return ActionChip(
-      label: Text(
+      label: ChipShortcuts.label(
         'Memo',
+        'm',
         style: labelStyle(
             context: context,
             size: 3,
@@ -757,42 +821,72 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
           color: widget.pointOfInterest.sounds.isNotEmpty
               ? Colors.white
               : Colors.grey),
-      onPressed: () {
-        if (!_memoPlaying) {
-          _play();
-        }
-        setState(() => _memoPlaying = !_memoPlaying);
-      },
+      onPressed: _toggleMemo,
       backgroundColor: DrivesColours.current.brand,
     );
   }
 
+  void _toggleMemo() {
+    if (!_memoPlaying) {
+      _play();
+    }
+    setState(() => _memoPlaying = !_memoPlaying);
+  }
+
+  void _delete() => widget.onDelete?.call(widget.index, widget.listIndex ?? -1);
+
+  /// A key is easily pressed by mistake, so D asks first
+  Future<void> _deleteByKey() async {
+    bool? sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete this?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Keep it')),
+          FilledButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (sure == true && mounted) _delete();
+  }
+
+  /// C cancels a new one, D deletes any other
+  String get _deleteKey => _isNew ? 'c' : 'd';
+
+  /// Publish a great road (P), or save anything else (S)
+  String get _saveKey => promptIndex == 0 ? 'p' : 's';
+
+  void _saveChanges() =>
+      CurrentTripItem().refreshMap(change: MapUpdates.pointsOfInterest);
+
   ActionChip deleteChip() {
     return ActionChip(
-      label: Text(
+      label: ChipShortcuts.label(
         _isNew ? 'Cancel' : 'Delete',
+        _deleteKey,
         style: labelStyle(context: context, color: Colors.white, size: 3),
       ),
       avatar: const Icon(Icons.delete, size: 20, color: Colors.white),
-      onPressed: () {
-        if (widget.onDelete != null) {
-          widget.onDelete!(widget.index, widget.listIndex ?? -1);
-        }
-      },
+      onPressed: _delete,
       backgroundColor: DrivesColours.current.brand,
     );
   }
 
   ActionChip saveChip() {
     return ActionChip(
-      label: Text(
+      label: ChipShortcuts.label(
         prompts['save'][promptIndex],
+        _saveKey,
         style: labelStyle(context: context, color: Colors.white, size: 3),
       ),
       avatar: Icon(promptIndex == 0 ? Icons.publish : Icons.save,
           size: 20, color: Colors.white),
-      onPressed: () =>
-          CurrentTripItem().refreshMap(change: MapUpdates.pointsOfInterest),
+      onPressed: _saveChanges,
       backgroundColor: DrivesColours.current.brand,
     );
   }
@@ -811,16 +905,21 @@ class _PointOfInterestTileState extends State<PointOfInterestTile> {
   /// Kept only if they've stopped there - otherwise they're told why
   Future<void> changeRating(value) async {
     if (widget.pointOfInterest.uuid.isNotEmpty) {
-      String? why = await putPointOfInterestRating(
+      final RatingResult result = await putPointOfInterestRating(
           widget.pointOfInterest.uuid, value.toDouble());
       if (!mounted) return;
-      if (why != null) {
-        return cantRateDialog(context, why, title: 'Stop there first');
+      if (result.why != null) {
+        return cantRateDialog(context, result.why!, title: 'Stop there first');
       }
       if (widget.onRated != null) {
         widget.onRated!(value, widget.index);
       }
-      setState(() => widget.pointOfInterest.score = value.toDouble());
+      // everyone's, now this one is in
+      setState(() {
+        widget.pointOfInterest.score = result.average;
+        widget.pointOfInterest.scored = result.count;
+      });
+      MapService().placeRated();
     }
   }
 }

@@ -5,6 +5,7 @@ import '/classes/classes.dart';
 import '/constants.dart';
 import '/helpers/edit_helpers.dart';
 import '/theme.dart';
+import '/classes/chip_shortcuts.dart';
 
 class OsmReviewTile extends StatefulWidget {
   final int index;
@@ -89,6 +90,13 @@ class _OsmReviewTileState extends State<OsmReviewTile>
     );
   }
 
+  Future<void> _addImage() async {
+    widget.reviewData['imageUrls'] =
+        await loadDeviceImage(imageUrls: widget.reviewData['imageUrls'] ?? '');
+    setState(() =>
+        photos = photosFromJson(photoString: widget.reviewData['imageUrls']));
+  }
+
   Widget reviews() {
     return SingleChildScrollView(
       child: Column(
@@ -102,67 +110,75 @@ class _OsmReviewTileState extends State<OsmReviewTile>
               itemBuilder: (context, index) => Padding(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 0.0, vertical: 5.0),
-                child: ExpansionTile(
-                  expandedAlignment: Alignment.centerLeft,
-                  title: Row(children: [
-                    Expanded(
-                      flex: 3,
-                      child: StarRating(
-                          onRatingChanged: (_) {},
-                          rating: widget.reviews[index]['rating']),
-                    ),
-                    Expanded(
-                      flex: 1,
-                      child: Text(
-                        widget.reviews[index]['rating'].toString(),
-                        style: textStyle(
-                            context: context, size: 2, color: Colors.black),
-                      ),
-                    ),
-                  ]),
-                  subtitle: Align(
-                    alignment: Alignment.topLeft,
-                    child: Padding(
-                      padding: EdgeInsetsGeometry.fromLTRB(10, 0, 0, 0),
-                      child: Text(
-                          widget.reviews[index]['rated'].substring(0, 16),
-                          style: textStyle(
-                              context: context, size: 2, color: Colors.black),
-                          textAlign: TextAlign.start),
-                    ),
-                  ),
-                  children: [
-                    Align(
-                      alignment: Alignment.topLeft,
-                      child: Padding(
-                        padding: EdgeInsetsGeometry.fromLTRB(10, 0, 0, 0),
-                        child: Text(widget.reviews[index]['comment'],
+                child: RrExpansionTile(
+                    context: context,
+                    child: ExpansionTile(
+                      expandedAlignment: Alignment.centerLeft,
+                      title: Row(children: [
+                        Expanded(
+                          flex: 3,
+                          child: StarRating(
+                              onRatingChanged: (_) {},
+                              rating: widget.reviews[index]['rating']),
+                        ),
+                        Expanded(
+                          flex: 1,
+                          child: Text(
+                            widget.reviews[index]['rating'].toString(),
                             style: textStyle(
                                 context: context, size: 2, color: Colors.black),
-                            textAlign: TextAlign.start),
+                          ),
+                        ),
+                      ]),
+                      subtitle: Align(
+                        alignment: Alignment.topLeft,
+                        child: Padding(
+                          padding: EdgeInsetsGeometry.fromLTRB(10, 0, 0, 0),
+                          child: Text(
+                              widget.reviews[index]['rated'].substring(0, 16),
+                              style: textStyle(
+                                  context: context,
+                                  size: 2,
+                                  color: Colors.black),
+                              textAlign: TextAlign.start),
+                        ),
                       ),
-                    ),
-                    PhotoCarousel(
-                        width: 200,
-                        height: 200,
-                        photos: photosFromJson(
-                            photoString: handleWebImages(
-                                widget.reviews[index]['images']),
-                            endPoint:
-                                '$urlOsmReview/images/${widget.reviews[index]['amenity']}/${widget.reviews[index]['review_id']}/'),
-                        imageRepository: widget.imageRepository),
-                    Align(
-                      alignment: Alignment.topLeft,
-                      child: Padding(
-                        padding: EdgeInsetsGeometry.fromLTRB(10, 0, 0, 0),
-                        child: Text(widget.reviews[index]['rated_by'],
-                            style: textStyle(
-                                context: context, size: 2, color: Colors.black),
-                            textAlign: TextAlign.start),
-                      ),
-                    ),
-                  ],
-                ),
+                      children: [
+                        Align(
+                          alignment: Alignment.topLeft,
+                          child: Padding(
+                            padding: EdgeInsetsGeometry.fromLTRB(10, 0, 0, 0),
+                            child: Text(widget.reviews[index]['comment'],
+                                style: textStyle(
+                                    context: context,
+                                    size: 2,
+                                    color: Colors.black),
+                                textAlign: TextAlign.start),
+                          ),
+                        ),
+                        PhotoCarousel(
+                            width: 200,
+                            height: 200,
+                            photos: photosFromJson(
+                                photoString: handleWebImages(
+                                    widget.reviews[index]['images']),
+                                endPoint:
+                                    '$urlOsmReview/images/${widget.reviews[index]['amenity']}/${widget.reviews[index]['review_id']}/'),
+                            imageRepository: widget.imageRepository),
+                        Align(
+                          alignment: Alignment.topLeft,
+                          child: Padding(
+                            padding: EdgeInsetsGeometry.fromLTRB(10, 0, 0, 0),
+                            child: Text(widget.reviews[index]['rated_by'],
+                                style: textStyle(
+                                    context: context,
+                                    size: 2,
+                                    color: Colors.black),
+                                textAlign: TextAlign.start),
+                          ),
+                        ),
+                      ],
+                    )),
               ),
             ),
           ),
@@ -243,21 +259,20 @@ class _OsmReviewTileState extends State<OsmReviewTile>
             child: SizedBox(
               child: Align(
                 alignment: Alignment.bottomCenter,
-                child: ActionChip(
-                  label: Text(
-                    'Image',
-                    style: labelStyle(
-                        context: context, size: 3, color: Colors.white),
+                child: ChipShortcuts.forPanel(
+                  shortcuts: {'i': _addImage},
+                  child: ActionChip(
+                    label: ChipShortcuts.label(
+                      'Image',
+                      'i',
+                      style: labelStyle(
+                          context: context, size: 3, color: Colors.white),
+                    ),
+                    avatar: const Icon(Icons.photo_album,
+                        size: 20, color: Colors.white),
+                    onPressed: _addImage,
+                    backgroundColor: DrivesColours.current.brand,
                   ),
-                  avatar: const Icon(Icons.photo_album,
-                      size: 20, color: Colors.white),
-                  onPressed: () async {
-                    widget.reviewData['imageUrls'] = await loadDeviceImage(
-                        imageUrls: widget.reviewData['imageUrls'] ?? '');
-                    setState(() => photos = photosFromJson(
-                        photoString: widget.reviewData['imageUrls']));
-                  },
-                  backgroundColor: DrivesColours.current.brand,
                 ),
               ),
             ),

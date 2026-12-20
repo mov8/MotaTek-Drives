@@ -1,55 +1,33 @@
-import '/classes/classes.dart';
 import 'package:flutter/material.dart';
-import '/models/models.dart';
+import '/classes/classes.dart';
 import '/constants.dart';
 import '/helpers/edit_helpers.dart';
+import '/models/models.dart';
+import '/services/services.dart';
 import 'package:intl/intl.dart';
 
-class GroupDriveInvitationTileController {
-  _GroupDriveInvitationTileState? _groupDriveInvitationTileState;
-
-  bool get isAttached => _groupDriveInvitationTileState != null;
-
-  void contract() {
-    assert(isAttached, 'Controller must be attached to widget to clear');
-    try {
-      _groupDriveInvitationTileState?.changeOpenState();
-    } catch (e) {
-      String err = e.toString();
-      debugPrint('Error clearing AutoComplete: $err');
-    }
-  }
-}
-
+/// An invitation to a group drive. Opened, it shows the trip, with the
+/// buttons to join the drive, answer the invitation or download the trip.
 class GroupDriveInvitationTile extends StatefulWidget {
   final EventInvitation eventInvitation;
-  final ImageRepository imageRepository;
-  final GroupDriveInvitationTileController controller;
-  final bool expanded;
-  final TripItem? tripItem;
-  final List<Photo>? photos;
-  final Function(int)? onEdit;
-  final Function(int)? onDownload;
-  final Function(int)? onSelect;
-  final Function(int, int)? onRespond;
-  final Function(bool, GroupDriveInvitationTileController)? onExpandChange;
 
-  final int index;
+  /// Join the drive now - the trip on the map
+  final VoidCallback onJoin;
+  final VoidCallback onDownload;
+
+  /// Accepted (2) or declined (1)
+  final ValueChanged<int> onRespond;
+
+  /// Fetches the trip - the API's, unless a test says otherwise
+  final Future<MyTripItem> Function(String driveId) fetchTrip;
 
   const GroupDriveInvitationTile(
       {super.key,
       required this.eventInvitation,
-      required this.imageRepository,
-      required this.controller,
-      this.tripItem,
-      this.photos,
-      this.expanded = false,
-      this.index = 0,
-      this.onEdit,
-      this.onDownload,
-      this.onSelect,
-      this.onRespond,
-      this.onExpandChange});
+      required this.onJoin,
+      required this.onDownload,
+      required this.onRespond,
+      this.fetchTrip = getMyTrip});
 
   @override
   State<GroupDriveInvitationTile> createState() =>
@@ -57,381 +35,132 @@ class GroupDriveInvitationTile extends StatefulWidget {
 }
 
 class _GroupDriveInvitationTileState extends State<GroupDriveInvitationTile> {
-  DateFormat dateFormat = DateFormat('d MMM y');
-  final ExpansibleController _expansibleController = ExpansibleController();
-  List<String> invState = ['undecided', 'declined', 'accepted', 'joined'];
-  List<Photo> photos = [];
+  static const List<String> _states = [
+    'undecided',
+    'declined',
+    'accepted',
+    'joined'
+  ];
+  final DateFormat _date = DateFormat('d MMM y');
 
-  @override
-  void initState() {
-    super.initState();
-  }
+  /// The trip, fetched the first time the tile's opened
+  Future<MyTripItem>? _trip;
 
-  changeOpenState() {
-    if (widget.expanded) {
-      debugPrint('Controller closing tile $widget.index');
-      _expansibleController.collapse();
-    } else {
-      debugPrint(
-          'tile $widget.index is already closed - widget.expanded = false');
+  void _opened(bool open) {
+    if (open && _trip == null) {
+      setState(() {
+        _trip = widget.fetchTrip(widget.eventInvitation.driveId);
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final EventInvitation invitation = widget.eventInvitation;
+    final TextStyle small =
+        labelStyle(context: context, size: 3, color: Colors.black);
     return RrExpansionTile(
       context: context,
       child: ExpansionTile(
-        controller: _expansibleController,
+        collapsedBackgroundColor: Colors.white,
+        backgroundColor: Colors.white,
+        shape: const Border(),
         leading: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              inviteIcons[widget.eventInvitation.accepted],
-              size: 30,
-            ),
-            const SizedBox(
-              height: 8,
-            ),
-            Text(invState[widget.eventInvitation.accepted]),
+            Icon(inviteIcons[invitation.accepted], size: 26),
+            Text(_states[invitation.accepted], style: small),
           ],
         ),
-
-        title: Text(
-          widget.eventInvitation.name,
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: Column(
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  flex: 1,
-                  child: Text(
-                      'Drive date: ${dateFormat.format(widget.eventInvitation.eventDate)} ',
-                      style: labelStyle(
-                          context: context,
-                          size: 3,
-                          color: Colors.black) // const TextStyle(fontSize: 16),
-                      ),
-                )
-              ],
-            ),
-            Row(
-              children: [
-                Expanded(
-                  flex: 1,
-                  child: Text(
-                      'invited: ${dateFormat.format(widget.eventInvitation.invitationDate)}',
-                      style: labelStyle(
-                          context: context,
-                          size: 3,
-                          color: Colors.black) //const TextStyle(fontSize: 16),
-                      ),
-                ),
-              ],
-            ),
-            Row(
-              children: [
-                Expanded(
-                  flex: 1,
-                  child: Text(
-                      'by: ${widget.eventInvitation.forename} ${widget.eventInvitation.surname}',
-                      style: labelStyle(
-                          context: context,
-                          size: 2,
-                          color: Colors.black) //const TextStyle(fontSize: 18),
-                      ),
-                ),
-              ],
-            ),
-          ],
-        ),
-
-        onExpansionChanged: (val) {
-          widget.onExpandChange!(val, widget.controller);
-          photos = widget.photos ?? []; //photosFromJson(
-        }, //  getSummary(val),
-        children: [
-          if (widget.tripItem == null) ...[
-            const Align(
-              alignment: Alignment.center,
-              child: SizedBox(
-                width: 200,
-                height: 200,
-                child: Align(
-                  alignment: Alignment.center,
-                  child: Text('Details Missing',
-                      style: TextStyle(
-                          fontSize: 20)), //CircularProgressIndicator(),
-                ),
-              ),
-            ),
-          ] else ...[
-            if (widget.tripItem != null &&
-                widget.tripItem!.imageUrls.isNotEmpty)
-              Row(children: <Widget>[
-                Expanded(
-                  flex: 8,
-                  child: SizedBox(
-                    child: PhotoCarousel(
-                      imageRepository: widget.imageRepository,
-                      photos: widget.photos!,
-                      height: 300,
-                      width: MediaQuery.of(context).size.width - 50,
-                    ),
-                  ),
-                ),
-              ]),
-            const SizedBox(
-              height: 10,
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(5, 0, 5, 15),
-              child: Row(
-                children: [
-                  Expanded(
-                    flex: 1,
-                    child: Column(children: [
-                      const Icon(Icons.publish),
-                      Text('published',
-                          style: labelStyle(
-                              context: context, size: 3, color: Colors.black)),
-                      Text(widget.tripItem!.added,
-                          style: labelStyle(
-                              context: context, size: 3, color: Colors.black)),
-                    ]),
-                  ),
-                  Expanded(
-                    flex: 1,
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          const Icon(Icons.route),
-                          Text(
-                            '${widget.tripItem!.distance.toStringAsFixed(1)}',
-                            style: labelStyle(
-                                context: context, size: 3, color: Colors.black),
-                          ),
-                          Text(
-                            'miles long',
-                            style: labelStyle(
-                                context: context, size: 3, color: Colors.black),
-                          ) //)
-                        ]),
-                  ),
-                  Expanded(
-                    flex: 1,
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          const Icon(Icons.landscape),
-                          Text(
-                            widget.tripItem!.pointsOfInterestCount.toString(),
-                            style: labelStyle(
-                                context: context, size: 3, color: Colors.black),
-                          ),
-                          Text(
-                            'highlights',
-                            style: labelStyle(
-                                context: context, size: 3, color: Colors.black),
-                          ), //)
-                        ]),
-                  ),
-                  Expanded(
-                    flex: 1,
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          const Icon(Icons.social_distance),
-                          Text(
-                              (widget.tripItem!.distanceAway * metersToMiles)
-                                  .toStringAsFixed(1),
-                              style: labelStyle(
-                                  context: context,
-                                  size: 3,
-                                  color: Colors.black)),
-                          Text(' miles away',
-                              style: labelStyle(
-                                  context: context,
-                                  size: 3,
-                                  color: Colors.black)) //)
-                        ]),
-                  ),
-                ],
-              ),
-            ),
-            SizedBox(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(5, 0, 5, 10),
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  child: Text(
-                    widget.tripItem!.subTitle,
-                    style: const TextStyle(
-                        color: Colors.black,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold),
-                    textAlign: TextAlign.left,
-                  ),
-                ),
-              ),
-            ),
-            SizedBox(
-                child: Padding(
-              padding: const EdgeInsets.fromLTRB(5, 0, 5, 10),
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: Text(widget.tripItem!.body,
-                    style: textStyle(
-                        context: context, size: 3, color: Colors.black),
-                    textAlign: TextAlign.left),
-              ),
-            )),
-            if (widget.tripItem!.author.isNotEmpty)
-              SizedBox(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(5, 0, 5, 15),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        flex: 7,
-                        child: Text(
-                          'author: ${widget.tripItem!.author}',
-                          style: labelStyle(
-                              context: context, size: 3, color: Colors.black),
-                        ),
-                      ),
-                      Expanded(
-                        flex: 7,
-                        child: // Text(widget.tripItem!.score),
-
-                            StarRating(
-                                onRatingChanged: changeRating,
-                                rating: widget.tripItem!.rating),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            SizedBox(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(5, 0, 5, 15),
-                child: Row(children: [
-                  Expanded(
-                    flex: 1,
-                    child: Column(
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.directions_car),
-                          onPressed: () {
-                            if (widget.onSelect != null) {
-                              widget.onSelect!(widget.index);
-                            }
-                          },
-                        ),
-                        Align(
-                          alignment: Alignment.center,
-                          child: Text(
-                            'join trip',
-                            style: labelStyle(
-                                context: context, size: 3, color: Colors.black),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    flex: 1,
-                    child: Column(
-                      children: [
-                        IconButton(
-                            icon: Icon(inviteIcons[2]),
-                            onPressed: () =>
-                                widget.onRespond!(widget.index, 2),
-                            ),
-                        Align(
-                          alignment: Alignment.center,
-                          child: Text(
-                            invState[2],
-                            style: getStyle(2),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    flex: 1,
-                    child: Column(
-                      children: [
-                        IconButton(
-                          icon: Icon(inviteIcons[1]),
-                          onPressed: () => widget.onRespond!(widget.index, 1),
-                        ),
-                        Align(
-                          alignment: Alignment.center,
-                          child: Text(
-                            invState[1],
-                            style: getStyle(1),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    flex: 1,
-                    child: Column(
-                      children: [
-                        IconButton(
-                          icon: Icon(inviteIcons[0]),
-                          onPressed: () => widget.onRespond!(widget.index, 0),
-                        ),
-                        Align(
-                          alignment: Alignment.center,
-                          child: Text(
-                            invState[0],
-                            style: getStyle(0),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    flex: 1,
-                    child: Column(
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.download),
-                          onPressed: () => widget.onDownload!(widget.index),
-                        ),
-                        Align(
-                          alignment: Alignment.center,
-                          child: Text(
-                            'download',
-                            style: labelStyle(
-                                context: context, size: 3, color: Colors.black),
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                ]),
-              ),
-            ),
-          ],
-        ],
+        title: Text(invitation.name,
+            style: titleStyle(context: context, color: Colors.black)),
+        subtitle: Text(
+            'Drive date: ${_date.format(invitation.eventDate)}\n'
+            'invited: ${_date.format(invitation.invitationDate)}\n'
+            'by: ${invitation.forename} ${invitation.surname}',
+            style: small),
+        onExpansionChanged: _opened,
+        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [_details(), const SizedBox(height: 10), _buttons()],
       ),
     );
   }
 
-  TextStyle getStyle(value) {
-    TextStyle style = widget.eventInvitation.accepted == value
-        ? textStyle(context: context, color: Colors.black, size: 3).copyWith(
-            decoration: TextDecoration.underline, fontWeight: FontWeight.bold)
-        : textStyle(context: context, color: Colors.black, size: 3).copyWith(
-            decoration: TextDecoration.none, fontWeight: FontWeight.normal);
-    return style;
-  }
+  Widget _details() => FutureBuilder<MyTripItem>(
+        future: _trip,
+        builder: (context, snapshot) {
+          final MyTripItem? trip = snapshot.data;
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Padding(
+              padding: EdgeInsets.all(12),
+              child: Center(child: CircularProgressIndicator()),
+            );
+          }
+          if (trip == null || trip.routes.isEmpty) {
+            return const Text("The trip's details couldn't be fetched.");
+          }
+          final TextTheme text = Theme.of(context).textTheme;
+          final List<String> highlights = [
+            for (PointOfInterest poi in trip.pointsOfInterest)
+              if (![12, 14, 16, 17, 18, 19].contains(poi.type) &&
+                  poi.name.isNotEmpty)
+                poi.name
+          ];
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('${trip.distance.toStringAsFixed(0)} miles',
+                  style: text.titleSmall),
+              if (trip.subTitle.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(trip.subTitle,
+                      style: text.titleSmall?.copyWith(color: Colors.black)),
+                ),
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Image.network(
+                    '$urlDrive/images/${widget.eventInvitation.driveId}/map.png',
+                    errorBuilder: (context, error, stack) =>
+                        const SizedBox.shrink()),
+              ),
+              if (trip.body.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(trip.body, style: text.bodyMedium),
+                ),
+              if (highlights.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text('On the way: ${highlights.join(', ')}',
+                      style: text.bodyMedium),
+                ),
+            ],
+          );
+        },
+      );
 
-  changeRating(value) {}
+  Widget _buttons() {
+    final int answer = widget.eventInvitation.accepted;
+    Widget reply(int state, String label) => OutlinedButton.icon(
+          icon: Icon(answer == state ? Icons.check : inviteIcons[state]),
+          label: Text(label),
+          onPressed: () => widget.onRespond(state),
+        );
+    return Wrap(spacing: 8, runSpacing: 8, children: [
+      FilledButton.icon(
+        icon: const Icon(Icons.directions_car),
+        label: const Text('Join drive'),
+        onPressed: widget.onJoin,
+      ),
+      reply(2, 'Accept'),
+      reply(1, 'Decline'),
+      TextButton.icon(
+        icon: const Icon(Icons.download),
+        label: const Text('Download'),
+        onPressed: widget.onDownload,
+      ),
+    ]);
+  }
 }

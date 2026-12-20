@@ -5,7 +5,7 @@ import '/models/models.dart';
 import '/constants.dart';
 import '/classes/route.dart' as mt;
 import 'package:geolocator/geolocator.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 
 /// Class to handle the directions.
 /// The index returned of the current Maneuver should:
@@ -264,7 +264,8 @@ class DirectionDescriptors {
         }
       } else {
         directions['heading'] = 'tap here to re-route';
-        directions['subheading'] = 're-join the route at the next waypoint';
+        directions['subheading'] =
+            'for the way back onto the route, further on';
         if (error == 3) {
           directions['speech'] = {
             'sound':

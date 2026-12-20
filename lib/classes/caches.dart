@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:universal_io/universal_io.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import '/models/other_models.dart';
 import '/services/services.dart';
 import '/classes/classes.dart';

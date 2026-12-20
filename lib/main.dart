@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:hive_flutter/adapters.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'classes/classes.dart';
 import '/services/services.dart'; // hide NavigationService;
 import 'routes/routes.dart';
@@ -12,6 +12,7 @@ import 'package:go_router/go_router.dart';
 import '../constants.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
 import '/screens/login_screen.dart';
+import '/screens/beta_welcome.dart';
 import '/screens/import_export.dart';
 import '/screens/main_drawer.dart';
 import '/screens/dialogs.dart' show Utility;
@@ -44,7 +45,8 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp.router(
       debugShowCheckedModeBanner: false,
-      title: 'MapLibre Web App',
+      // The browser tab's title (it replaces index.html's), as the website's
+      title: 'MotaTek Drives',
       theme: drivesTheme(),
       routerConfig:
           appRouter, // Injects your clean browser navigation configuration
@@ -58,7 +60,10 @@ class MyApp extends StatelessWidget {
 ///   1 context.go('/screen') Replaces the whole navigation stack - top-level navigation
 ///   2 context.push('/screen') Pushes onto the stack - can then use pop to go back
 ///   3 context.pushReplacement('/screen') for one-off transition ie. from login screen to home screen
+/// c:\Users\james\Projects\Drives\releases\drives-web.tar.gz
 /// docker exec root-api-1 python -m api.db.schema migrate
+/// scp "C:/Users/james/Projects/Drives/releases/drives-web.tar.gz" root@64.227.34.217:/root/app/
+/// mkdir -p /root/app/static/web && tar --no-same-owner -xzf /root/app/drives-web.tar.gz -C /root/app/static/web && rm /root/app/drives-web.tar.gz
 
 /// A link to Explore - .../#/explore, the website's "Plan a drive". Published
 /// and Explore are one page (both branches' route is /map: two pages would
@@ -312,6 +317,9 @@ class _BaseShellScreen extends State<BaseShellScreen> {
   /// Messages (5) too: the conversations in the SideDrawer, the selected
   /// one to the right.
   void _webSelect(int index) {
+    // On a phone, the last page's drawer may have been put away to show what
+    // was chosen in it - the new page's opens as usual (stepAside)
+    MapService().sideDrawerController?.newPage();
     // The map pages start with the SideDrawer closed - the user opens it.
     // Closed now, before the page shows: their set-up (which also closes
     // it) waits for the map and the published trips, so the page appeared
@@ -322,6 +330,7 @@ class _BaseShellScreen extends State<BaseShellScreen> {
     widget.navigationShell.goBranch(index,
         initialLocation: index == widget.navigationShell.currentIndex);
     NavigationService().selected(index);
+    UnreadMessages.check();
     // Highlights the button when the page change didn't come from it
     MapService().webAppBarController?.changeButton(index);
     // Published and Explore are one branch, so changing between them doesn't
@@ -399,18 +408,34 @@ class _BaseShellScreen extends State<BaseShellScreen> {
     }
     try {
       await Setup().loadToken();
+      // The app bar was first drawn before this - without redrawing it, it
+      // showed nobody logged in
+      MapService().persistentAppBarController?.refresh();
+      MapService().webAppBarController?.update();
       // The server has this device's notification subscription as it is now
       PushService().refresh();
       // The user's clubs - the club picker, and who may edit the pages
       ClubService().refresh();
-      // The rest - the position, refreshing the token, the user and the
-      // settings (from Hive) - carries on while the app starts
+      // The badge on Messages
+      UnreadMessages.watch();
+      // before loaded, which reads the user and the settings from it. (It
+      // keeps its files in the app's documents folder, as it always has: the
+      // folder passed here was still '' when this ran)
+      await Hive.initFlutter();
+      // The rest - refreshing the token, the user, the settings and the
+      // position - carries on while the app starts
       Setup().loaded;
-      await Hive.initFlutter(Setup().appDocumentDirectory);
     } catch (e) {
       developer.log(
           'Main().initialise() Hive.initFlutter() error: ${e.toString()}',
           name: 'error');
+    }
+    // Beta testers register (or log in) before using the phone app
+    if (betaBuild && !kIsWeb && Setup().jwt.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        rootNavigatorKey.currentState?.push(MaterialPageRoute(
+            fullscreenDialog: true, builder: (_) => const BetaWelcome()));
+      });
     }
     // A link straight to a page, e.g. the website's .../#/explore, or a
     // reload: the router has gone there, but nothing has set the page up,
@@ -601,7 +626,11 @@ class _PersistentAppBarState extends State<PersistentAppBar> {
         ),
       ), // IconButton(
       title: Text(
-        _title, //NavigationService().heading,
+        // a trip on Explore is named, in place of the app's own title
+        CurrentTripItem().barTitle.isEmpty
+            ? _title
+            : CurrentTripItem().barTitle,
+        overflow: TextOverflow.ellipsis,
         style: TextStyle(
           fontSize: 20,
           color: Colors.white,
@@ -619,7 +648,7 @@ class _PersistentAppBarState extends State<PersistentAppBar> {
               refresh();
             },
           ),
-        if (widget.page == 2)
+        if (syncOffered && widget.page == 2)
           IconButton(
             onPressed: () {
               context.push('/transfer');
@@ -629,7 +658,7 @@ class _PersistentAppBarState extends State<PersistentAppBar> {
               size: 35,
             ),
           ),
-        // Messages: add a contact, write a message
+        // Messages: add a contact
         if (NavigationService().page == 5)
           ...?MapService().messagesController?.actions(),
         const HelpButton(size: 35), // this page's documentation
@@ -720,10 +749,15 @@ class _BottomNavState extends State<BottomNav> {
     int titleIndex = index; // > 1 ? ++index : index;
     MapService().persistentAppBarController?.update(_titles[titleIndex]);
     NavigationService().selected(index);
+    UnreadMessages.check();
     // The branch pages persist, so My Trips re-reads the saved trips each
     // time it's shown - e.g. one just saved on the map
     if (index == 3) {
       MapService().myTripsController?.refresh();
+    }
+    // Messages fetches what's arrived since it was last shown
+    if (index == 5) {
+      MapService().messagesController?.refresh();
     }
     // Published and Explore share the one map page - switch its mode, or
     // Explore keeps showing what Published loaded
@@ -771,37 +805,14 @@ class _BottomNavState extends State<BottomNav> {
     );
   }
 
-  NavigationDestination _navigationDestination(
-      {required int index, badgeValue = 0}) {
-    if (badgeValue == 0) {
-      return NavigationDestination(
-        selectedIcon: Icon(
-          routeNavIconsSelected[index],
-        ),
-        icon: Icon(
-          routeNavIcons[index],
-        ),
-        label: routeNavLabels[index],
-      );
-    } else {
-      return NavigationDestination(
-        icon: Badge(
-          label: Text(badgeValue
-              .toString()), // _messages.isEmpty ? null : Text(_messages.length.toString()),
-          child: Icon(
-            routeNavIcons[index],
-          ),
-        ),
-        selectedIcon: Badge(
-          label: Text(
-            badgeValue.toString(),
-          ),
-          child: Icon(
-            routeNavIconsSelected[index],
-          ),
-        ),
-        label: routeNavLabels[index],
-      );
-    }
+  NavigationDestination _navigationDestination({required int index}) {
+    // Messages (5) shows how many are waiting to be read
+    Widget icon(IconData data) =>
+        index == 5 ? UnreadBadge(child: Icon(data)) : Icon(data);
+    return NavigationDestination(
+      icon: icon(routeNavIcons[index]),
+      selectedIcon: icon(routeNavIconsSelected[index]),
+      label: routeNavLabels[index],
+    );
   }
 }

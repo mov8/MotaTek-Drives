@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '/models/other_models.dart';
-import 'package:intl/intl.dart';
 
 class TripMessageTile extends StatefulWidget {
   final TripMessage message;
@@ -21,51 +20,33 @@ class TripMessageTile extends StatefulWidget {
 }
 
 class _TripMessageTileState extends State<TripMessageTile> {
-  DateFormat dateFormat = DateFormat('dd/MM/yy HH:mm');
   @override
   Widget build(BuildContext context) {
+    final TripMessage m = widget.message;
+    // the car, as far as it's known - what the others look for on the road
+    final String car = [m.carColour, m.manufacturer, m.model]
+        .where((part) => part.isNotEmpty)
+        .join(' ');
+    final String who = [
+      if (car.isNotEmpty) car,
+      if (m.registration.isNotEmpty) m.registration,
+    ].join(' - ');
     return ListTile(
+      dense: true,
+      visualDensity: VisualDensity.compact,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
       onTap: () => setState(() => widget.onSelect(widget.index)),
-      title: Row(
+      title: Text(m.sender,
+          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            flex: 5,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(widget.message.sender,
-                    style: const TextStyle(
-                        fontSize: 18, fontWeight: FontWeight.bold)),
-                Text(
-                  '${widget.message.carColour} ${widget.message.manufacturer} ${widget.message.model}',
-                  style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.normal),
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  'Reg No ${widget.message.registration}',
-                  style: const TextStyle(
-                      fontSize: 18, fontWeight: FontWeight.normal),
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  "Message",
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: Colors.grey[700],
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                TextFormField(
-                  readOnly: true,
-                  initialValue: widget.message.message,
-                  keyboardType: TextInputType.multiline,
-                  maxLines: 5,
-                ),
-              ],
-            ),
-          )
+          if (who.isNotEmpty)
+            Text(who,
+                style: TextStyle(fontSize: 14, color: Colors.grey[700]),
+                overflow: TextOverflow.ellipsis),
+          Text(m.message,
+              style: const TextStyle(fontSize: 16, color: Colors.black)),
         ],
       ),
     );

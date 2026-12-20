@@ -74,6 +74,7 @@ class _ClubsFormState extends State<ClubsForm> {
     );
     if (kIsWeb) {
       return ScreensAppBarBottom(
+          heading: 'My clubs',
           prompt: prompt,
           textColor: DrivesColours.current.ink,
           content: content);

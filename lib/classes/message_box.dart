@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '/services/services.dart';
 import '../constants.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 
 class MessageBoxController {
   _MessageBoxState? _messageBoxState;

@@ -37,6 +37,9 @@ window.drivesPush = (() => {
   return {
     supported,
 
+    // 'granted', 'denied', or 'default' - not yet asked
+    permission: () => Notification.permission,
+
     // This browser's subscription, if notifications are on - or null
     async current() {
       if (!supported() || Notification.permission !== 'granted') return null;

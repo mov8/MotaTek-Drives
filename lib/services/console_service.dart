@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:http/http.dart' as http;
 import '/constants.dart';
 import '/models/models.dart';
@@ -34,6 +34,9 @@ class ConsoleService {
       return (null, "Couldn't reach Drives - check your connection");
     }
   }
+
+  /// All told: users, active users and trips published - and the beta's
+  Future<(dynamic, String?)> usage() => _call('usage');
 
   /// All of Drives, private users, then each club
   Future<(dynamic, String?)> overview() => _call('overview');

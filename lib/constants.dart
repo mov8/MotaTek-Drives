@@ -6,11 +6,13 @@ import 'models/models.dart';
 import 'screens/screens.dart';
 import 'classes/classes.dart';
 
-const appVersion = {'major': 0, 'minor': 0, 'patch': 9, 'suffix': 'beta db'};
+/// Synchronise (copying a trip between the browser and a phone over WiFi) isn't
+/// finished, so its buttons are hidden
+const bool syncOffered = false;
 
 const apiAddress = 'https://drives.motatek.com/';
 // const wifiIpAddress = 'http://192.168.1.216:5001/';  // <- Home extendor
-const wifiIpAddress = 'http://192.168.1.168:5001/'; // <- Home fibre
+// const wifiIpAddress = 'http://192.168.1.168:5001/'; // <- Home fibre
 // const wifiIpAddress = 'http://192.168.235.1:5001/'; // <- Home no internet
 // Use the Ethernet adapter VMware Network Adapter VMnet1 IP address at home because of router problems
 
@@ -19,7 +21,7 @@ const wifiIpAddress = 'http://192.168.1.168:5001/'; // <- Home fibre
 // const wifiIpAddress = 'http://10.164.124.105:5001/'; // < Redmi
 // const wifiIpAddress = 'http://192.168.1.111:5001/'; // <- Boston unit
 // const wifiIpAddress = 'http://192.168.68.122:5001/'; // <- Barnet
-// const wifiIpAddress = 'http://192.168.1.211:5001/'; // <- Irby Street
+const wifiIpAddress = 'http://192.168.1.211:5001/'; // <- Irby Street
 // const wifiIpAddress = 'http://192.168.68.112:5001/'; // <- DiasF
 // const wifiIpAddress = 'http://10.249.4.160:5001/'; // <- airport joburg
 // const wifiIpAddress ='http://10.2.222.57:5001/'; // <- Staines library 10.2.222.57:5001
@@ -29,6 +31,10 @@ const wifiIpAddress = 'http://192.168.1.168:5001/'; // <- Home fibre
 //   --dart-define=DRIVES_API=http://192.168.1.168:5002/
 const urlBase =
     String.fromEnvironment('DRIVES_API', defaultValue: wifiIpAddress);
+
+// A build for beta testers: --dart-define=DRIVES_BETA=true. The phone app then
+// has to be registered or logged in before it can be used (BetaWelcome)
+const betaBuild = bool.fromEnvironment('DRIVES_BETA');
 
 const mapsApiKey = '';
 
@@ -48,8 +54,6 @@ const List routes = [
 ];
 
 int oneTenthMile = 161;
-
-enum LoginState { notLoggedin, cancel, login, register, edit, resetPassword }
 
 enum LoginStatus {
   noData,
@@ -238,21 +242,21 @@ enum Warning { none, tripSaved, tripDownloaded }
 // A getter, so each message has the trip's title as it is now - as a list
 // it was made once, keeping the first trip's title
 List<Map<String, dynamic>> get warnings => [
-  {
-    'message':
-        "Your trip ${CurrentTripItem().title} has been saved ${kIsWeb ? 'in your browser' : 'on your device'} in Favourites.",
-    'color': Colors.white,
-    'iconData': Icons.library_add_check_rounded,
-    'iconSize': 40,
-  },
-  {
-    'message':
-        "Published trip ${CurrentTripItem().title} has been downloaded OK for you to edit, follow or save ${kIsWeb ? 'in your browser' : 'on your device'}.",
-    'color': Colors.white,
-    'iconData': Icons.library_add_check_rounded,
-    'iconSize': 40,
-  }
-];
+      {
+        'message':
+            "Your trip ${CurrentTripItem().title} has been saved ${kIsWeb ? 'in your browser' : 'on your device'} in Favourites.",
+        'color': Colors.white,
+        'iconData': Icons.library_add_check_rounded,
+        'iconSize': 40,
+      },
+      {
+        'message':
+            "Published trip ${CurrentTripItem().title} has been downloaded OK for you to edit, follow or save ${kIsWeb ? 'in your browser' : 'on your device'}.",
+        'color': Colors.white,
+        'iconData': Icons.library_add_check_rounded,
+        'iconSize': 40,
+      }
+    ];
 
 enum BottomDrawerData {
   none(0),
@@ -452,7 +456,6 @@ DateFormat dateFormatSQL = DateFormat('yyyy-MM-dd HH:mm:ss');
 DateFormat dateFormatDoc = DateFormat('E dd/MM/yyyy');
 DateFormat dateFormatDocTime = DateFormat('E dd/MM/yyyy hh:mm:ss');
 
-
 /// Constants for Markdown helpers
 Map<String, Color> colour = {
   'amber': Colors.amber,
@@ -462,6 +465,8 @@ Map<String, Color> colour = {
   'green': Colors.green,
   'grey': Colors.grey,
   'indigo': Colors.indigo,
+  // the headings' (DrivesColours.ink) - blue ones vanished on the pages' blue
+  'ink': Color(0xFF011D33),
   'lime': Colors.lime,
   'orange': Colors.orange,
   'pink': Colors.pink,
@@ -529,6 +534,33 @@ const List<IconData> routeNavIcons = [
   Icons.chat_bubble_outline_outlined,
 ];
 
+/// The web version in a phone-sized (or narrow) window is "compact": the
+/// SideDrawer opens over the whole page instead of beside it, with its handle
+/// to put it away, and the WebAppBar folds its page buttons into one menu.
+const double compactWebWidth = 700;
+
+/// Whether the web version is compact (compactWebWidth) - for code without a
+/// BuildContext. Widgets can use MediaQuery, so they rebuild as it changes.
+bool get compactWeb {
+  if (!kIsWeb) return false;
+  final views = WidgetsBinding.instance.platformDispatcher.views;
+  if (views.isEmpty) return false;
+  final view = views.first;
+  return view.physicalSize.width / view.devicePixelRatio < compactWebWidth;
+}
+
+/// Whether the map's chips can be seen with the drawer open - not on a
+/// phone, where it covers them
+bool get chipsBesideDrawer => kIsWeb && !compactWeb;
+
+/// Web: where a page's own content starts - to the right of the SideDrawer,
+/// or when compact, just clear of the drawer's handle (the drawer opens over
+/// the whole page)
+double webPageLeft(BuildContext context) {
+  double width = MediaQuery.of(context).size.width;
+  return width < compactWebWidth ? 35 : width * 0.38;
+}
+
 const Map<int, String> responseCodes = {
   200: 'OK',
   201: 'created',
@@ -586,17 +618,17 @@ enum BottomDrawerItems {
   invite,
   myEvents,
   events,
-  docs,
   login,
   transfer, // <-- synchronising a trip with a phone
   markdown, // <-- Markdown editor
   markdownHome, // <-- Markdown summary tile
   markdownShop, // <-- Markdown summary tile
+  emailGeneral, // <-- the Markdown editor, for each kind of email
+  emailGroup,
+  emailDrive,
   deleteTrips, // <-- admin: remove published trips (web)
   deleteUser, // <-- admin: stop a user using Drives (web)
-  cached,
   planner, // <-- AI assist: the request and the suggested trip
-  tripDetails, // <-- AI assist: naming and describing the trip, to save it
   clubs, // <-- My clubs: invitations, my clubs, finding one, running one
   console, // <-- staff: the control panel - clubs, payments, AI, usage
   feedback, // <-- Send feedback: a problem, an idea or a question
@@ -614,8 +646,6 @@ String drawerOptionText(Map option) =>
 /// This list ensures that the overflow popup menu options are
 /// named correctly, and that when chosen the appropriate
 /// BottomDrawerItems enum is selected.
-/// Now includes all the TripState enum options too as it
-/// simplifies the Action Prompt in the WebAppBar
 List<Map<String, dynamic>> drawerOptions = [
   {
     'key': 'settings',
@@ -684,10 +714,9 @@ List<Map<String, dynamic>> drawerOptions = [
   {
     'key': 'docs',
     'text': 'Drives documentation',
-    'iconData': Icon(Icons.groups_outlined, size: 30),
+    'iconData': Icon(Icons.menu_book_outlined, size: 30),
     'method': BottomDrawerItems.settings,
-    'drawer': BottomDrawerItems.docs,
-    'screen': DocumentationForm()
+    'drawer': BottomDrawerItems.none, // the website's, not a screen
   },
   {
     'key': 'markdownHome',
@@ -710,6 +739,20 @@ List<Map<String, dynamic>> drawerOptions = [
       markdownData: {},
       dataType: 'shop',
     ) //Shop()
+  },
+  {
+    'key': 'emails',
+    'text': 'Edit / add emails',
+    'iconData': Icon(Icons.edit_note_outlined, size: 30),
+    'method': BottomDrawerItems.settings.index,
+    'drawer': BottomDrawerItems.none, // asks which kind first
+  },
+  {
+    'key': 'sendEmail',
+    'text': 'Send a general email',
+    'iconData': Icon(Icons.forward_to_inbox_outlined, size: 30),
+    'method': BottomDrawerItems.settings.index,
+    'drawer': BottomDrawerItems.none, // a dialog
   },
   {
     'key': 'feedback',
@@ -863,7 +906,16 @@ const double yardsToMiles = 0.000568182;
 
 // The documentation (the Hugo site's docs pages) - the ? on each main page
 // opens its page here
-const String urlDocs = 'https://motatek.com/docs/';
+/// The website (another address only to try website changes before they're
+/// live: --dart-define=DRIVES_WEBSITE=http://localhost:1313/)
+const String urlWebsite = String.fromEnvironment('DRIVES_WEBSITE',
+    defaultValue: 'https://motatek.com/');
+
+/// Who the app says it is to the website, which hides what would open it
+const String websiteAppName = 'drives';
+String websiteFrameName({bool planning = false}) =>
+    'motatek-app:$websiteAppName${planning ? ':plan' : ''}';
+const String urlDocs = '${urlWebsite}docs/';
 const String urlClub = '${urlBase}v1/club';
 const String urlConsole = '${urlBase}v1/console';
 // Signing up for AI assist - on the website, where payments are taken.
@@ -878,6 +930,7 @@ const String urlGroupDrive = '${urlBase}v1/group_drive';
 const String urlGroupDriveInvitation = '${urlBase}v1/group_drive_invitation';
 const String urlHomeItem = '${urlBase}v1/home_item';
 const String urlShopItem = '${urlBase}v1/shop_item';
+const String urlEmailItem = '${urlBase}v1/email_item';
 const String urlIntroduced = '${urlBase}v1/introduced';
 const String urlTextToSpeech = '${urlBase}v1/text_to_speech';
 // const String urlTextToSpeech = 'https://motatek.com/mailer/send/';

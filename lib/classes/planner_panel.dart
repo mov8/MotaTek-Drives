@@ -1,12 +1,18 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '/constants.dart';
 import '/theme.dart';
+import '/classes/other_classes.dart' show RrExpansionTile;
+import '/classes/town_field.dart';
+import '/classes/my_trip_item.dart';
+import '/classes/trip_fields.dart';
 import '/models/models.dart';
 import '/services/services.dart';
+import '/services/settings_sync.dart';
 
 /// AI assist in the drawer: the user's request, then what was understood as
 /// chips they can change (Plan again), the suggested trip's time, distance
@@ -114,6 +120,72 @@ IconData _iconOf(String? kind) => switch (kind) {
       _ => Icons.place,
     };
 
+/// A round trip's length: hours of driving, or miles - typing in one empties
+/// the other (PlannerService does that)
+class LengthBoxes extends StatefulWidget {
+  final String hours, miles;
+  final bool enabled;
+  final ValueChanged<String> onHours, onMiles;
+  const LengthBoxes(
+      {super.key,
+      required this.hours,
+      required this.miles,
+      this.enabled = true,
+      required this.onHours,
+      required this.onMiles});
+
+  @override
+  State<LengthBoxes> createState() => _LengthBoxesState();
+}
+
+class _LengthBoxesState extends State<LengthBoxes> {
+  late final TextEditingController _hours =
+      TextEditingController(text: widget.hours);
+  late final TextEditingController _miles =
+      TextEditingController(text: widget.miles);
+
+  @override
+  void didUpdateWidget(LengthBoxes oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.hours != _hours.text) _hours.text = widget.hours;
+    if (widget.miles != _miles.text) _miles.text = widget.miles;
+  }
+
+  @override
+  void dispose() {
+    _hours.dispose();
+    _miles.dispose();
+    super.dispose();
+  }
+
+  Widget _box(String label, TextEditingController controller,
+          ValueChanged<String> onChanged) =>
+      Expanded(
+        child: TextField(
+          controller: controller,
+          enabled: widget.enabled,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: [
+            FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
+            LengthLimitingTextInputFormatter(5),
+          ],
+          decoration: InputDecoration(
+              labelText: label,
+              border: const OutlineInputBorder(),
+              isDense: true),
+          onChanged: onChanged,
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        _box('Hours of driving', _hours, widget.onHours),
+        const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 8), child: Text('or')),
+        _box('Miles', _miles, widget.onMiles),
+      ]);
+}
+
 class _PlannerPanelState extends State<PlannerPanel> {
   late final TextEditingController _request =
       TextEditingController(text: PlannerService().request);
@@ -149,9 +221,13 @@ class _PlannerPanelState extends State<PlannerPanel> {
                 Row(children: [
                   Icon(Icons.auto_awesome, color: DrivesColours.current.ai),
                   const SizedBox(width: 8),
-                  Text('Auto-route',
-                      style: Theme.of(context).textTheme.titleLarge),
+                  Expanded(
+                    child: Text('Auto-route',
+                        style: Theme.of(context).textTheme.titleLarge),
+                  ),
+                  _menu(planner, working),
                 ]),
+                ..._avoiding(context, planner),
                 const SizedBox(height: 12),
                 if (planner.status == PlannerStatus.done)
                   ..._result(context, planner)
@@ -162,6 +238,17 @@ class _PlannerPanelState extends State<PlannerPanel> {
                     _logIn(context)
                   else if (!planner.canPlan)
                     _noneLeft(context, planner.allowance!),
+                  ..._ends(planner, working),
+                  if (planner.roundTripAhead) ...[
+                    LengthBoxes(
+                      hours: planner.hours,
+                      miles: planner.miles,
+                      enabled: !working && planner.canPlan,
+                      onHours: planner.typeHours,
+                      onMiles: planner.typeMiles,
+                    ),
+                    const SizedBox(height: 10),
+                  ],
                   TextField(
                     controller: _request,
                     enabled: !working && planner.canPlan,
@@ -176,11 +263,6 @@ class _PlannerPanelState extends State<PlannerPanel> {
                           'to see, and a pub about halfway',
                     ),
                   ),
-                  Text('Your route preferences (as in Settings)',
-                      style: Theme.of(context).textTheme.titleSmall),
-                  const SizedBox(height: 4),
-                  _preferences(working),
-                  const SizedBox(height: 10),
                   FilledButton.icon(
                     icon: const Icon(Icons.auto_awesome),
                     label: const Text('Plan my trip'),
@@ -207,7 +289,6 @@ class _PlannerPanelState extends State<PlannerPanel> {
                             color: Theme.of(context).colorScheme.error))
                   else
                     Text(
-                        'It starts from where you are unless you name a town. '
                         'Places come from OpenStreetMap and Drives users.'
                         '${_left(planner.allowance)}',
                         style: Theme.of(context).textTheme.bodySmall),
@@ -218,6 +299,86 @@ class _PlannerPanelState extends State<PlannerPanel> {
         },
       ),
     );
+  }
+
+  /// Where the trip starts and ends, before it's planned - where the user
+  /// is, and back again, unless they choose or their request names a place
+  List<Widget> _ends(PlannerService planner, bool working) {
+    bool enabled = !working && planner.canPlan;
+    Map<String, dynamic>? start = planner.startPlace;
+    Map<String, dynamic>? finish = planner.finishPlace;
+    bool fromHere = start == null || start['here'] == true;
+    return [
+      TownField(
+        label: 'Start',
+        icon: Icons.trip_origin,
+        value: start ?? TownField.here,
+        choices: const [TownField.here],
+        enabled: enabled,
+        onChosen: planner.chooseStart,
+      ),
+      const SizedBox(height: 8),
+      TownField(
+        label: 'Finish',
+        icon: Icons.flag_outlined,
+        value: finish ?? (fromHere ? TownField.here : TownField.loop),
+        choices: const [TownField.here, TownField.loop],
+        enabled: enabled,
+        onChosen: planner.chooseFinish,
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
+        child: Text(
+            'Type to find a town or village. A place named in your request '
+            'is used unless you choose one here.',
+            style: Theme.of(context).textTheme.bodySmall),
+      ),
+    ];
+  }
+
+  /// Where the trip suggested starts and ends - either can be changed, then
+  /// Plan again; and another route for the same request
+  List<Widget> _endsPlanned(PlannerService planner) {
+    Map<String, dynamic> f = planner.fields ?? {};
+    Map<String, dynamic>? place(dynamic given) => given is Map
+        ? Map<String, dynamic>.from(given)
+        : given == null
+            ? null
+            : {'name': '$given'};
+    return [
+      TownField(
+        label: 'Start',
+        icon: Icons.trip_origin,
+        value: place(f['start']) ?? TownField.here,
+        choices: const [TownField.here],
+        onChosen: (chosen) => planner.changePlace('start', chosen),
+      ),
+      const SizedBox(height: 8),
+      TownField(
+        label: 'Finish',
+        icon: Icons.flag_outlined,
+        value: place(f['finish']) ?? TownField.loop,
+        choices: const [TownField.loop, TownField.here],
+        onChosen: (chosen) => planner.changePlace(
+            'finish', chosen['loop'] == true ? null : chosen),
+      ),
+      const SizedBox(height: 8),
+      Wrap(spacing: 8, runSpacing: 4, children: [
+        FilledButton.icon(
+          icon: const Icon(Icons.refresh),
+          label: Text(planner.edited ? 'Plan again' : 'Try another route'),
+          onPressed: !planner.canPlan
+              ? null
+              : planner.edited
+                  ? planner.planAgain
+                  : planner.anotherRoute,
+        ),
+        TextButton(
+          onPressed: planner.newRequest,
+          child: const Text('Ask for something else'),
+        ),
+      ]),
+    ];
   }
 
   /// Before a request is written: AI assist needs a login. The login screen
@@ -295,30 +456,67 @@ class _PlannerPanelState extends State<PlannerPanel> {
     return ' You have $left Auto-route plan${left == 1 ? '' : 's'} left for now.';
   }
 
-  /// The user's route preferences before planning - their settings, which
-  /// the Fab menu changes too. The planner adds them to the request.
-  Widget _preferences(bool working) {
-    bool setting(String field) => switch (field) {
-          'avoid_motorways' => Setup().avoidMotorways,
-          'quiet_roads' => Setup().avoidAroads,
-          'avoid_ferries' => Setup().avoidFerries,
-          _ => Setup().avoidTollRoads,
-        };
-    return Wrap(spacing: 6, runSpacing: 6, children: [
+  /// Whether there's a plan for the menu to change, rather than the settings
+  bool _forThisRoute(PlannerService planner) =>
+      planner.status == PlannerStatus.done ||
+      planner.status == PlannerStatus.choose;
+
+  Map _avoids(PlannerService planner) => _forThisRoute(planner)
+      ? planner.fields ?? {}
+      : PlannerService.settingAvoids;
+
+  /// What the menu has ticked, so it isn't forgotten
+  List<Widget> _avoiding(BuildContext context, PlannerService planner) {
+    final Map avoids = _avoids(planner);
+    final List<String> names = [
       for (var (field, name) in _routePreferences)
-        FilterChip(
-          label: Text(name),
-          selected: setting(field),
-          onSelected: working
-              ? null
-              : (on) => setState(() => switch (field) {
-                    'avoid_motorways' => Setup().avoidMotorways = on,
-                    'quiet_roads' => Setup().avoidAroads = on,
-                    'avoid_ferries' => Setup().avoidFerries = on,
-                    _ => Setup().avoidTollRoads = on,
-                  }),
+        if (avoids[field] == true) name.replaceFirst('Avoid ', '')
+    ];
+    if (names.isEmpty) return [];
+    return [
+      Text('Avoiding ${names.join(', ')}',
+          style: Theme.of(context).textTheme.bodySmall),
+    ];
+  }
+
+  /// The route preferences: before planning they're the user's settings; once
+  /// it's planned they change this route (then Plan again)
+  Widget _menu(PlannerService planner, bool working) {
+    final bool thisRoute = _forThisRoute(planner);
+    final Map avoids = _avoids(planner);
+    return MenuAnchor(
+      menuChildren: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+          child: Text(thisRoute ? 'For this route' : 'Your settings'),
         ),
-    ]);
+        for (var (field, name) in _routePreferences)
+          CheckboxMenuButton(
+            closeOnActivate: false,
+            value: avoids[field] == true,
+            onChanged: (on) async {
+              if (thisRoute) {
+                planner.changeField(field, on == true);
+                return;
+              }
+              setState(() => switch (field) {
+                    'avoid_motorways' => Setup().avoidMotorways = on == true,
+                    'quiet_roads' => Setup().avoidAroads = on == true,
+                    'avoid_ferries' => Setup().avoidFerries = on == true,
+                    _ => Setup().avoidTollRoads = on == true,
+                  });
+              await saveSettings();
+            },
+            child: Text(name),
+          ),
+      ],
+      builder: (context, menu, _) => IconButton(
+        icon: const Icon(Icons.more_vert),
+        tooltip: 'Route preferences',
+        onPressed:
+            working ? null : () => menu.isOpen ? menu.close() : menu.open(),
+      ),
+    );
   }
 
   List<Widget> _result(BuildContext context, PlannerService planner) {
@@ -331,19 +529,34 @@ class _PlannerPanelState extends State<PlannerPanel> {
     // The overview shows at once - is it the sort of drive they want? - and
     // the rest is there to open
     return [
-      Text(trip['title'] ?? '', style: text.titleMedium),
-      if ((trip['tagline'] ?? '').toString().isNotEmpty)
-        Text(trip['tagline'],
-            style: text.bodyMedium?.copyWith(fontStyle: FontStyle.italic)),
-      const SizedBox(height: 4),
-      Text(trip['summary'] ?? ''),
+      // The suggested trip's words, to change here: Save trip keeps them
+      if (CurrentTripItem().aiSuggestion)
+        const TripFields(canWrite: false, white: false)
+      else ...[
+        Text(trip['title'] ?? '', style: text.titleMedium),
+        Text(trip['summary'] ?? ''),
+      ],
+      const SizedBox(height: 12),
+      ..._endsPlanned(planner),
       const SizedBox(height: 12),
       _roads(trip, text),
+      if (planner.stopsChanged) ...[
+        const SizedBox(height: 4),
+        Text(
+            'The time, distance and roads are those of the first route - the '
+            'new stop is close by.',
+            style: text.bodySmall),
+      ],
       if ((trip['checks'] ?? []).isNotEmpty) ...[
         const SizedBox(height: 14),
         Text('What you asked for', style: text.titleSmall),
         const SizedBox(height: 4),
         for (Map check in trip['checks']) _check(check, text),
+      ],
+      // Auto-route's own account - it says what it couldn't find, or manage
+      if ((trip['summary'] ?? '').toString().isNotEmpty) ...[
+        const SizedBox(height: 4),
+        Text(trip['summary'], style: text.bodySmall),
       ],
       // In their own words - the checks are what was made of them
       if (planner.request.isNotEmpty)
@@ -354,31 +567,54 @@ class _PlannerPanelState extends State<PlannerPanel> {
                   style: text.bodyMedium?.copyWith(fontStyle: FontStyle.italic))
             ],
             text),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton(
-          onPressed: planner.newRequest,
-          child: const Text('Ask for something else'),
-        ),
-      ),
+      const SizedBox(height: 4),
       if (stops.isNotEmpty) ...[
         Text('Stops', style: text.titleSmall),
-        for (Map stop in stops) _place(stop, minutes),
+        for (Map stop in stops) _place(stop, minutes, remove: planner),
       ],
+      if (planner.changingStop)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 6),
+          child: Row(children: [
+            SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2)),
+            SizedBox(width: 12),
+            Expanded(child: Text('Changing the stop...')),
+          ]),
+        )
+      else if (planner.stopNote.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Text(planner.stopNote,
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        ),
       if (choices.isNotEmpty)
         _section(
             'Or stop instead (${choices.length})',
             [
-              Text('Put the crosshair on one and tap Waypoint to add it.',
+              Text(
+                  'Open one to read about it, and to stop there instead - the '
+                  'route and the description change to suit.',
                   style: text.bodySmall),
-              for (Map choice in choices) _place(choice, minutes),
+              for (Map choice in choices)
+                _place(choice, minutes, choose: planner),
             ],
             text),
-      if ((trip['guide'] ?? '').toString().isNotEmpty)
-        _section('Guide to the drive', [Text(trip['guide'])], text),
       _section(
           'Change what you asked for',
           [
+            // a round trip's length; another's is among the chips
+            if (planner.fields?['finish'] == null) ...[
+              LengthBoxes(
+                hours: planner.plannedHours,
+                miles: planner.plannedMiles,
+                onHours: planner.changeHours,
+                onMiles: planner.changeMiles,
+              ),
+              const SizedBox(height: 8),
+            ],
             _understood(planner),
             const SizedBox(height: 8),
             Align(
@@ -424,8 +660,25 @@ class _PlannerPanelState extends State<PlannerPanel> {
   /// user picks the one they meant, and it's planned
   List<Widget> _choose(BuildContext context, PlannerService planner) {
     TextTheme text = Theme.of(context).textTheme;
+    // asked how long, when it isn't a place that's in doubt
+    final bool howLong = !['start', 'finish'].any((key) =>
+            planner.fields?[key] is Map &&
+            planner.fields![key]['unsure'] == true) &&
+        planner.fields?['minutes'] == null;
     return [
       Text(planner.message, style: text.titleMedium),
+      if (howLong) ...[
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (int minutes in _times)
+            ActionChip(
+              label: Text(_duration(minutes)),
+              onPressed: () => planner.chooseLength(minutes),
+            ),
+        ]),
+        const SizedBox(height: 4),
+        Text('Driving time, without the stops.', style: text.bodySmall),
+      ],
       for (String key in ['start', 'finish'])
         if (planner.fields?[key] case Map place
             when place['unsure'] == true) ...[
@@ -480,7 +733,8 @@ class _PlannerPanelState extends State<PlannerPanel> {
           borderRadius: BorderRadius.circular(4),
           child: SizedBox(
             height: 10,
-            child: Row(children: [
+            child:
+                Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               for (var (kind, _, colour) in _roadTypes)
                 if ((types[kind] ?? 0) > 0)
                   Expanded(
@@ -560,65 +814,27 @@ class _PlannerPanelState extends State<PlannerPanel> {
     Map<String, dynamic> f = planner.fields ?? {};
     List interests = f['interests'] ?? [];
     List stops = f['stops'] ?? [];
-    // With its county, so a name in several places shows which it found
-    String placeName(dynamic place) => place is! Map
-        ? '$place'
-        : (place['county'] ?? '').toString().isEmpty ||
-                place['county'] == place['name']
-            ? place['name'] ?? ''
-            : '${place['name']}, ${place['county']}';
-    Widget limited(String words) => ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 260),
-        child: Text(words, overflow: TextOverflow.ellipsis));
-    // A start or finish named in several places has a menu of the others
-    Widget placeChip(String key, IconData icon, String words) {
-      dynamic place = f[key];
-      List options = place is Map ? place['options'] ?? [] : [];
-      Widget chip = Chip(
-          avatar: Icon(icon, size: 18),
-          label: limited(options.isEmpty ? words : '$words ▾'));
-      return options.isEmpty
-          ? chip
-          : PopupMenuButton<Map>(
-              tooltip: 'Another place with this name',
-              onSelected: (option) => planner.choosePlace(key, option),
-              itemBuilder: (_) => [
-                for (Map option in options)
-                  PopupMenuItem(
-                      value: option,
-                      child:
-                          Text('${option['name']} - ${_placeDetail(option)}')),
-              ],
-              child: chip,
-            );
-    }
-
     return Wrap(spacing: 6, runSpacing: 6, children: [
-      placeChip('start', Icons.trip_origin, 'From ${placeName(f['start'])}'),
-      f['finish'] != null
-          ? placeChip(
-              'finish', Icons.flag_outlined, 'To ${placeName(f['finish'])}')
-          : const Chip(
-              avatar: Icon(Icons.loop, size: 18), label: Text('Round trip')),
       for (String via in f['via'] ?? [])
         Chip(
             avatar: const Icon(Icons.alt_route, size: 18),
             label: Text('Via $via')),
-      PopupMenuButton<int>(
-        tooltip: 'How long',
-        onSelected: (minutes) =>
-            planner.changeField('minutes', minutes == 0 ? null : minutes),
-        itemBuilder: (_) => [
-          const PopupMenuItem(value: 0, child: Text('Any length')),
-          for (int minutes in _times)
-            PopupMenuItem(value: minutes, child: Text(_duration(minutes))),
-        ],
-        child: Chip(
-            avatar: const Icon(Icons.schedule, size: 18),
-            label: Text(f['minutes'] == null
-                ? 'Any length'
-                : 'About ${_duration(f['minutes'])}')),
-      ),
+      if (f['finish'] != null)
+        PopupMenuButton<int>(
+          tooltip: 'How long',
+          onSelected: (minutes) =>
+              planner.changeField('minutes', minutes == 0 ? null : minutes),
+          itemBuilder: (_) => [
+            const PopupMenuItem(value: 0, child: Text('Any length')),
+            for (int minutes in _times)
+              PopupMenuItem(value: minutes, child: Text(_duration(minutes))),
+          ],
+          child: Chip(
+              avatar: const Icon(Icons.schedule, size: 18),
+              label: Text(f['minutes'] == null
+                  ? 'Any length'
+                  : 'About ${_duration(f['minutes'])}')),
+        ),
       for (String interest in interests)
         InputChip(
           avatar: Icon(_iconOf(interest), size: 18),
@@ -658,13 +874,6 @@ class _PlannerPanelState extends State<PlannerPanel> {
         child: const Chip(
             avatar: Icon(Icons.add, size: 18), label: Text('A stop')),
       ),
-      // The route preferences - turning one off relaxes it (and the setting)
-      for (var (field, name) in _routePreferences)
-        FilterChip(
-          label: Text(name),
-          selected: f[field] == true,
-          onSelected: (on) => planner.changeRoutePreference(field, on),
-        ),
       if ((f['notes'] ?? '').toString().isNotEmpty)
         InputChip(
           label: ConstrainedBox(
@@ -725,21 +934,27 @@ class _PlannerPanelState extends State<PlannerPanel> {
   /// A part of the result that opens when wanted
   Widget _section(String title, List<Widget> children, TextTheme text,
           {bool open = false}) =>
-      ExpansionTile(
-        title: Text(title, style: text.titleSmall),
-        initiallyExpanded: open,
-        tilePadding: EdgeInsets.zero,
-        shape: const Border(),
-        childrenPadding: const EdgeInsets.only(bottom: 8),
-        expandedCrossAxisAlignment: CrossAxisAlignment.start,
-        children: children,
+      Builder(
+        builder: (context) => RrExpansionTile(
+          context: context,
+          child: ExpansionTile(
+            title: Text(title, style: text.titleSmall),
+            initiallyExpanded: open,
+            tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+            shape: const Border(),
+            childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            children: children,
+          ),
+        ),
       );
 
   /// A stop or choice: closed, its name, what it is, where it is in the trip
   /// and its rating; opened, why it was chosen, its story with where that
   /// came from, what Wikipedia says, what users said, and showing it on
   /// the map
-  Widget _place(Map place, num tripMinutes) {
+  Widget _place(Map place, num tripMinutes,
+      {PlannerService? choose, PlannerService? remove}) {
     TextTheme text = Theme.of(context).textTheme;
     List<String> facts = [placeWhat(place)];
     if (place['along'] != null && tripMinutes > 0) {
@@ -775,6 +990,35 @@ class _PlannerPanelState extends State<PlannerPanel> {
         title: Text(place['name'] ?? '', style: text.titleSmall),
         subtitle: Text(facts.join(' · '), style: text.bodySmall),
         children: [
+          // One of the others to stop at: choose it
+          if (choose != null &&
+              CurrentTripItem().aiSuggestion &&
+              place['lat'] != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: FilledButton.tonalIcon(
+                icon: const Icon(Icons.swap_horiz),
+                label: Text(switch (choose.stopFor(place)) {
+                  Map old => 'Stop here instead of ${old['name']}',
+                  null => 'Add this stop',
+                }),
+                onPressed:
+                    choose.changingStop ? null : () => choose.stopAt(place),
+              ),
+            ),
+          // One of the stops: take it out - it becomes one of the others
+          if (remove != null &&
+              CurrentTripItem().aiSuggestion &&
+              place['lat'] != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: OutlinedButton.icon(
+                icon: const Icon(Icons.remove_circle_outline),
+                label: const Text('Make this an alternative'),
+                onPressed:
+                    remove.changingStop ? null : () => remove.removeStop(place),
+              ),
+            ),
           if ((place['why'] ?? '').toString().isNotEmpty)
             Text('Chosen because: ${place['why']}',
                 style: text.bodySmall?.copyWith(fontStyle: FontStyle.italic)),

@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
@@ -10,7 +10,7 @@ import '/constants.dart';
 /// control's hint is its HelpTip, by key:
 ///   `chip.<TripChip name>`  fab.search, fab.preferences, fab.location,
 ///   fab.zoom, fab.pointOfInterest, fab.greatRoad  bar.undo, bar.redo,
-///   bar.help, bar.account, bar.menu, bar.addContact, bar.writeMessage
+///   bar.help, bar.account, bar.menu, bar.addContact
 ///   `menu.<drawerOptions key>`  trip.load, trip.publish, trip.synchronise,
 ///   trip.delete
 /// The website writes them with its help shortcode (the Hugo site's

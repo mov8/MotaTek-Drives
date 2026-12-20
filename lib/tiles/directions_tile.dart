@@ -1,6 +1,7 @@
 import 'dart:math';
 import '/classes/classes.dart';
 import '/helpers/create_trip_helpers.dart';
+import '/helpers/reroute_helpers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '/models/other_models.dart';
@@ -9,7 +10,7 @@ import '/services/web_helper.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:audioplayers/audioplayers.dart';
 import '/helpers/edit_helpers.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:universal_io/universal_io.dart';
 
 /// DirectionTile sits at the top of the screen and shows the turn-by-turn information
@@ -24,13 +25,11 @@ class DirectionTileController {
 
   bool get isAttached => _directionTileState != null;
 
-  void updateRoute() {
+  /// The route has been changed to bring the driver back to it: [maneuver]
+  /// is coming up, on routes[route]
+  void rejoined({required int maneuver, required int route}) {
     assert(isAttached, 'Controller must be attached to widget');
-    try {
-      _directionTileState?.updateRoute();
-    } catch (e) {
-      debugPrint('error with directionTile controller: ${e.toString()}');
-    }
+    _directionTileState?.rejoined(maneuver, route);
   }
 
   void updatePosition() {
@@ -45,7 +44,9 @@ class DirectionTileController {
 
 class DirectionTile extends StatefulWidget {
   final Function(int)? currentIndex;
-  final Function(int, int, int)? onTap;
+
+  /// Asks for the way back to the route, left at this point of this route
+  final Function(int, int)? onTap;
   final DirectionTileController controller;
   final CurrentTripItem? tripItem;
 
@@ -56,6 +57,10 @@ class DirectionTile extends StatefulWidget {
     this.onTap,
     required this.controller,
   });
+
+  /// A test turns off the spoken prompts, which are fetched and saved
+  @visibleForTesting
+  static bool silent = false;
 
   @override
   State<DirectionTile> createState() => _DirectionTileState();
@@ -69,7 +74,10 @@ class _DirectionTileState extends State<DirectionTile> {
   int _pointIndex = 0;
   double _metersToRoute = 99999999;
   Point _lastLatLng = Point(0, 0);
-  int _lastManeuver = 0;
+  // the last place the driver was on the route
+  int _leftRoute = 0;
+  int _leftPoint = 0;
+  bool _rerouting = false;
   int _errorCount = 0;
   int _error = 0;
   late Future<List<String>> mp3s;
@@ -173,31 +181,79 @@ class _DirectionTileState extends State<DirectionTile> {
   }
 
   void reRoute() async {
-    if (_nextManeuverIndex == -2 && widget.onTap != null) {
-      await speechPrompt(
-          text: 'calculating a new root', fileName: 'reroute.mp3');
-      widget.onTap!(_lastManeuver, _routeIndex, _pointIndex);
-
-      /// _nextManeuver has to be defined by the rerouting in currentTripItem.changeRoutes() it
-      /// has to be fed back using the controller;
+    if (_nextManeuverIndex == -2 && widget.onTap != null && !_rerouting) {
+      _rerouting = true;
+      try {
+        await speechPrompt(
+            text: 'calculating a new root', fileName: 'calculating.mp3');
+        await widget.onTap!(_leftRoute, _leftPoint);
+      } finally {
+        _rerouting = false;
+      }
     }
   }
 
-  void updateRoute() {
-    getClosestManeuver();
-    getClosestPoint();
+  void rejoined(int maneuver, int route) {
+    setState(() {
+      _routeIndex = _leftRoute = route;
+      _pointIndex = _leftPoint = 0;
+      _descriptors = DirectionDescriptors(
+          maneuvers: tripItem.maneuvers,
+          driveId: tripItem.driveUri,
+          routes: tripItem.routes);
+      _backOnRoute(maneuver);
+      _descriptors.soundIndex = _nextManeuverIndex;
+      _prompts = {
+        'heading': 'follow the new route',
+        'subheading': 'back to the trip'
+      };
+    });
   }
+
+  void _backOnRoute(int maneuver) {
+    _error = 0;
+    _errorCount = 0;
+    _nextManeuverIndex =
+        maneuver.clamp(0, max(0, tripItem.maneuvers.length - 1)).toInt();
+    _metersToManeuver = _metersTo(_nextManeuverIndex);
+  }
+
+  double _metersTo(int maneuver) => Geolocator.distanceBetween(
+      tripItem.tripValues.position.y.toDouble(),
+      tripItem.tripValues.position.x.toDouble(),
+      tripItem.maneuvers[maneuver].point.y.toDouble(),
+      tripItem.maneuvers[maneuver].point.x.toDouble());
+
+  int _maneuverAfter(int route, int point) => maneuverAhead(
+      routes: tripItem.routes,
+      maneuvers: tripItem.maneuvers,
+      route: route,
+      point: point);
 
   void updatePosition() {
     try {
       if (tripItem.tripValues.position != _lastLatLng) {
-        if (_nextManeuverIndex > 1) {
-          if (_metersToRoute > 20) {
-            if (++_errorCount > 3) {
-              _error = 1;
-            }
-          } else {
-            _errorCount = 0;
+        bool first = _lastLatLng == Point(0, 0);
+        // While off the route it can be rejoined anywhere from where it was
+        // left - turning round too
+        if (first) {
+          getClosestPoint();
+        } else if (_error == 0) {
+          getClosestPoint(route: _routeIndex, point: _pointIndex, full: false);
+        } else {
+          getClosestPoint(route: _leftRoute, point: _leftPoint);
+        }
+        final bool onRoute = _metersToRoute <= 20;
+        if (onRoute) {
+          _leftRoute = _routeIndex;
+          _leftPoint = _pointIndex;
+          _errorCount = 0;
+          if (_error > 0) {
+            _backOnRoute(_maneuverAfter(_routeIndex, _pointIndex));
+          }
+        } else if (_error == 0 && _nextManeuverIndex > 1) {
+          if (++_errorCount > 3) {
+            _error = 1;
           }
         }
 
@@ -208,8 +264,6 @@ class _DirectionTileState extends State<DirectionTile> {
         ///   Check if route is re-joined
         ///   If rejoined find the next possible waypoint - want to try and avoid router - internet availability
         ///     Prompt to next waypoint
-        /// https://www.ashfordstpeters.nhs.uk/urology-contacts
-        /// 01932 72 6450 Suzanne prostate coordinator      01932 72 6930 MRI
 
         _prompts = _descriptors.getDirections(
             maneuverIndex: _nextManeuverIndex,
@@ -225,52 +279,37 @@ class _DirectionTileState extends State<DirectionTile> {
         }
 
         if (_error > 0) {
-          getClosestPoint(route: _routeIndex, point: _pointIndex, full: false);
-
           /// More than 1Km away then offer re-routing
           if (_metersToRoute > 1000) {
             _error = _error < 3 ? 3 : 4;
             _nextManeuverIndex = -2;
           } else {
-            /// Close to route - assume rejoined
+            /// Close to route - assume it will be rejoined
             _error = 2;
-            getClosestManeuver();
-            _nextManeuverIndex = CurrentTripItem().nextManeuverIndex;
+            if (_nextManeuverIndex < 0) {
+              _nextManeuverIndex = _maneuverAfter(_leftRoute, _leftPoint);
+            }
           }
         }
 
-        double distance = 9999999999;
-
         /// Look for very first maneuver - the closest to the current position
 
-        if (_lastLatLng == Point(0, 0)) {
+        if (first) {
           getClosestManeuver();
           _nextManeuverIndex = CurrentTripItem().nextManeuverIndex;
-          getClosestPoint();
-        } else {
+        } else if (onRoute) {
           /// Check distance away from next maneuver
-
-          distance = Geolocator.distanceBetween(
-              tripItem.tripValues.position.y.toDouble(),
-              tripItem.tripValues.position.x.toDouble(),
-              tripItem.maneuvers[_nextManeuverIndex].point.y.toDouble(),
-              tripItem.maneuvers[_nextManeuverIndex].point.x.toDouble());
+          double distance = _metersTo(_nextManeuverIndex);
 
           /// Ensure that the target maneuver only gets incremented once we have passed the current target
           /// Allows a margin of error of 3 meters
 
           if (distance - _metersToManeuver > 3) {
             if (_nextManeuverIndex < tripItem.maneuvers.length - 1) {
-              _lastManeuver = _nextManeuverIndex;
               _nextManeuverIndex = _nextManeuverIndex + 1;
-              distance = Geolocator.distanceBetween(
-                  tripItem.tripValues.position.y.toDouble(),
-                  tripItem.tripValues.position.x.toDouble(),
-                  tripItem.maneuvers[_nextManeuverIndex].point.y.toDouble(),
-                  tripItem.maneuvers[_nextManeuverIndex].point.x.toDouble());
+              distance = _metersTo(_nextManeuverIndex);
             }
           }
-          getClosestPoint(route: _routeIndex, point: _pointIndex, full: false);
           _metersToManeuver = distance;
         }
         setState(() => _lastLatLng = tripItem.tripValues.position);
@@ -288,7 +327,7 @@ class _DirectionTileState extends State<DirectionTile> {
       bool delete = false}) async {
     // The spoken prompts are files in the app's documents folder, which a
     // browser doesn't have
-    if (kIsWeb) return '';
+    if (kIsWeb || DirectionTile.silent) return '';
     String soundDir = '${Setup().appDocumentDirectory}/sounds';
     if (!Directory(soundDir).existsSync()) {
       Directory(soundDir).createSync();
@@ -313,16 +352,17 @@ class _DirectionTileState extends State<DirectionTile> {
     return filePath;
   }
 
+  /// The stretch of line nearest the driver, looking from this one on -
+  /// unless [full], only until the route has clearly moved away
   getClosestPoint({int route = 0, int point = 0, bool full = true}) {
     _metersToRoute = 999999999;
     int further = 0;
     for (int i = route; i < tripItem.routes.length; i++) {
-      for (int j = point; j < tripItem.routes[i].lines.length; j++) {
-        double distance = Geolocator.distanceBetween(
-            tripItem.tripValues.position.y.toDouble(),
-            tripItem.tripValues.position.x.toDouble(),
-            tripItem.routes[i].lines[j][1],
-            tripItem.routes[i].lines[j][0]);
+      List<List<double>> lines = tripItem.routes[i].lines;
+      // (only the first route is joined part way)
+      for (int j = i == route ? point : 0; j < lines.length; j++) {
+        double distance = metresToStretch(tripItem.tripValues.position,
+            lines[j], lines[min(j + 1, lines.length - 1)]);
         if (distance < _metersToRoute) {
           _routeIndex = i;
           _pointIndex = j;

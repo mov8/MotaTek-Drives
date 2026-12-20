@@ -11,9 +11,10 @@ import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import '/models/models.dart';
 import '/services/services.dart';
+import '/services/settings_sync.dart';
 import '/screens/dialogs.dart' show rateStopsDialog;
 import '/classes/route.dart' as mt;
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 
 Map<String, String> webHeader({bool secure = false}) {
   Map<String, String> header = {'Content-Type': 'application/json'};
@@ -83,6 +84,28 @@ Future<List<String>> getApiOptions(
   return List<String>.from(results);
 }
 
+/// Admin: everyone who can log in, for Remove user - their name and email.
+/// Null if they couldn't be fetched.
+Future<List<Map<String, String>>?> getUsers() async {
+  try {
+    final http.Response response =
+        await getWebData(uri: Uri.parse('$urlUser/list'), secure: true);
+    if (response.statusCode == 200) {
+      return [
+        for (var user in jsonDecode(response.body))
+          {
+            'name': '${user['forename'] ?? ''} ${user['surname'] ?? ''}'.trim(),
+            'email': '${user['email']}',
+          }
+      ];
+    }
+    developer.log('getUsers(): ${response.statusCode}', name: 'error');
+  } catch (e) {
+    developer.log('getUsers(): ${e.toString()}', name: 'error');
+  }
+  return null;
+}
+
 Future<List<String>> getApiContacts(
     {String type = 'email', String value = ''}) async {
   List<dynamic> results = [];
@@ -121,6 +144,25 @@ Future<List<Place>> getPlaces({String value = ''}) async {
   return results;
 }
 
+/// Cities, towns and villages whose names start with [typed], for choosing
+/// where a trip starts or ends - given [lat] and [lng], the nearer ones first
+Future<List<Map<String, dynamic>>> getTowns(String typed,
+    {double? lat, double? lng}) async {
+  try {
+    final Uri uri = Uri.parse('$urlPlanner/towns/${Uri.encodeComponent(typed)}')
+        .replace(
+            queryParameters:
+                lat == null ? null : {'lat': '$lat', 'lng': '$lng'});
+    final http.Response response = await getWebData(uri: uri, secure: false);
+    if (response.statusCode == 200) {
+      return List<Map<String, dynamic>>.from(jsonDecode(response.body));
+    }
+  } catch (e) {
+    debugPrint('web_helper.getTowns() error: ${e.toString()}');
+  }
+  return [];
+}
+
 Future<LatLng> getPosition(String value) async {
   String baseURL = 'https://photon.komoot.io/api/?q=$value&limit=1';
   LatLng pos = const LatLng(0.00, 0.00);
@@ -151,12 +193,14 @@ Future<Map<String, dynamic>> postUser(
     code = response.statusCode;
     if ([200, 201].contains(code)) {
       Setup().jwt = map['token'];
-      Setup().save();
+      await Setup().save();
+      await syncSettings();
       PushService().refresh(); // this device's notifications are theirs now
       return {'msg': 'OK', 'code': code};
     } else {
       map['msg'] = 'error';
-      map['code'] = 404;
+      // (it was always 404, so every failure read as a wrong code)
+      map['code'] = code;
       return map;
     }
   } catch (e) {
@@ -284,7 +328,9 @@ Future<String?> setNewsEmails(bool on) async {
   }
 }
 
-Future<void> getStats() async {
+/// The counts of the user's messages, trips and shop items, into Setup().
+/// False if the server didn't give them
+Future<bool> getStats() async {
   final http.Response response =
       await getWebData(uri: Uri.parse('$urlUser/stats'), secure: true);
   if ([200, 201].contains(response.statusCode)) {
@@ -293,10 +339,12 @@ Future<void> getStats() async {
       Setup().messageCount = data['messages'] ?? 0;
       Setup().tripCount = data['trips'] ?? 0;
       Setup().shopCount = data['shop'] ?? 0;
+      return true;
     } catch (e) {
       debugPrint('Error getting stats: ${e.toString()}');
     }
   }
+  return false;
 }
 
 Future<Map<String, dynamic>> tryLogin({required User user}) async {
@@ -321,7 +369,8 @@ Future<Map<String, dynamic>> tryLogin({required User user}) async {
         Setup().jwt = map['token'];
         ClubService().read(map); // their clubs
         Setup().saveUser();
-        Setup().save();
+        await Setup().save();
+        await syncSettings();
         PushService().refresh(); // this device's notifications are theirs now
         return {'msg': 'OK'};
       } else if (map.isNotEmpty) {
@@ -339,29 +388,15 @@ Future<Map<String, dynamic>> tryLogin({required User user}) async {
   return {'msg': 'Data is empty', 'response_status_code': code};
 }
 
-/// Why a login didn't work: the wrong password only when the server says so
-/// (401, or 204 - no such user). Anything else - the server failing, no
+/// Why a login didn't work: no such user (204), or the wrong password only
+/// when the server says so (401). Anything else - the server failing, no
 /// connection - is worth another try, not a password reset.
 LoginStatus loginRefused(Map<String, dynamic> response) =>
-    [204, 401].contains(response['response_status_code'])
-        ? LoginStatus.passwordUnknown
-        : LoginStatus.loginFailed;
-
-Future<Map<String, dynamic>> getSetup(int id) async {
-  var uri = Uri.parse('$urlUser/settings');
-  final http.Response response = await getWebData(uri: uri, secure: true);
-  if ([200, 201].contains(response.statusCode)) {
-    try {
-      Map<String, dynamic> data = jsonDecode(response.body);
-      return data;
-    } catch (e) {
-      developer.log(
-          'Error WebHelpers getSetup() http error getSetup(): ${e.toString()}',
-          name: 'error');
-    }
-  }
-  return {};
-}
+    switch (response['response_status_code']) {
+      204 => LoginStatus.emailUnknown,
+      401 => LoginStatus.passwordUnknown,
+      _ => LoginStatus.loginFailed,
+    };
 
 Future<dynamic> publish(MyTripItem tripItem) async {
   Map<String, dynamic> apiData = tripItem.toJson();
@@ -605,82 +640,6 @@ Future<bool> deleteWebUser({required Map<String, dynamic> uriMap}) async {
   return response.statusCode == 200;
 }
 
-/// getTrip() Gets the trip details for the tripTile - doesn't include any
-/// routing data
-
-Future<TripItem?> getTrip(
-    {required tripId, bool updateImageUris = false}) async {
-  List<Photo> photos = [];
-  if (tripId.length == 32) {
-    final http.Response response = await http
-        .get(
-          Uri.parse('$urlDrive/summary/$tripId'),
-          headers: webHeader(secure: true),
-        )
-        .timeout(const Duration(seconds: 20));
-    if (response.statusCode == 200) {
-      var trip = jsonDecode(response.body);
-      List<String> images = [Uri.parse('${trip['id']}/map.png').toString()];
-      photos.add(Photo(
-          url: '$urlDrive/images/${trip['id']}/map.png',
-          endPoint: '$urlDrive/${trip['id']}/'));
-      try {
-        int distance = 99999;
-        for (int i = 0; i < trip['points_of_interest'].length; i++) {
-          if (trip['points_of_interest'][i]['images'].length > 0) {
-            photos.addAll(
-              photosFromJson(
-                photoString: trip['points_of_interest'][i]['images'],
-                endPoint:
-                    '$urlDrive/images/${trip['id']}/${trip['points_of_interest'][i]['id']}/',
-              ),
-            );
-            var pics = jsonDecode(trip['points_of_interest'][i]['images']);
-
-            for (int j = 0; j < pics.length; j++) {
-              images.add(Uri.parse(
-                      '${trip['id']}/${trip['points_of_interest'][i]['id']}/${pics[j]}')
-                  .toString());
-            }
-          }
-        }
-        try {
-          TripItem tripItem = TripItem(
-              title: trip['title'],
-              subTitle: trip['sub_title'],
-              body: (trip['body'] ?? '').replaceAll("\n", " "),
-              author: trip['author'],
-              published: trip['added'],
-              photos: photos,
-              imageUrls: imageListToString(imageList: images),
-              score: trip['average_rating'].toDouble() ?? 5.0,
-              distance: trip['distance'],
-              pointsOfInterestCount: trip['points_of_interest'].length,
-              closest: distance,
-              scored: trip['ratings_count'] ?? 1,
-              downloads: trip['download_count'] ?? trip['downloads'] ?? 0,
-              uri: trip['id']);
-          return tripItem;
-        } catch (e) {
-          debugPrint('Error ${e.toString}');
-        }
-      } catch (e) {
-        String err = e.toString();
-        debugPrint('Error: $err');
-      }
-    }
-  }
-  return null;
-}
-
-String imageListToString({required imageList}) {
-  String images = '';
-  for (String image in imageList) {
-    images = '{"url": "$image", "caption": ""}, ';
-  }
-  return '[${images.substring(images.substring(0) == '[' ? 1 : 0, images.length - 2)}]';
-}
-
 Future<Uint8List> getImageBytes({required String url}) async {
   Uint8List data = Uint8List.fromList([]);
   final response =
@@ -712,26 +671,39 @@ Future<void> getAndSaveImage(
   return;
 }
 
-/// A rating - null when it's kept, otherwise why not, to show: only people
-/// who've driven a trip, or stopped at a point of interest, can rate it
-Future<String?> _rate(Uri uri, Map<String, dynamic> rating) async {
-  if (Setup().jwt.isEmpty) return 'Log in to rate trips and places.';
+/// A rating: [why] is null when it's kept, otherwise why not, to show - only
+/// people who've driven a trip, or stopped at a point of interest, can rate
+/// it. When kept, [average] and [count] are what everyone's ratings now come
+/// to.
+typedef RatingResult = ({String? why, double average, int count});
+
+Future<RatingResult> _rate(Uri uri, Map<String, dynamic> rating) async {
+  RatingResult refused(String why) => (why: why, average: 0, count: 0);
+  if (Setup().jwt.isEmpty) return refused('Log in to rate trips and places.');
   try {
     final http.Response response = await http.post(uri,
         headers: webHeader(secure: true), body: jsonEncode(rating));
-    if ([200, 201].contains(response.statusCode)) return null;
     dynamic body = response.body.isEmpty ? null : jsonDecode(response.body);
-    return (body is Map ? body['msg'] : null) ?? "Your rating couldn't be kept";
+    if ([200, 201].contains(response.statusCode)) {
+      return (
+        why: null,
+        average:
+            (((body is Map ? body['rating'] : null) ?? 0) as num).toDouble(),
+        count: (((body is Map ? body['rated'] : null) ?? 0) as num).toInt(),
+      );
+    }
+    return refused(
+        (body is Map ? body['msg'] : null) ?? "Your rating couldn't be kept");
   } catch (e) {
     developer.log('_rate(): ${e.toString()}', name: 'error');
-    return "Couldn't reach Drives - check your connection";
+    return refused("Couldn't reach Drives - check your connection");
   }
 }
 
-Future<String?> putDriveRating(String uri, int score) =>
+Future<RatingResult> putDriveRating(String uri, int score) =>
     _rate(Uri.parse('$urlDriveRating/add'), {'drive_id': uri, 'rating': score});
 
-Future<String?> putPointOfInterestRating(String uri, double score) =>
+Future<RatingResult> putPointOfInterestRating(String uri, double score) =>
     _rate(Uri.parse('$urlPointOfInterestRating/add'), {
       'point_of_interest_id': uri.substring(uri.indexOf('/') + 1),
       'rating': score
@@ -983,6 +955,9 @@ Future<List<Group>> getManagedGroups() async {
         for (Map<String, dynamic> memberData in groupData['members']) {
           GroupMember member = GroupMember(
               id: memberData['id'],
+              // the user's id - blank for someone invited who hasn't
+              // registered. Saving the group keeps only those sent with one
+              userId: memberData['id'],
               groupId: groupData['id'],
               forename: memberData['forename'],
               surname: memberData['surname'],
@@ -1282,8 +1257,17 @@ Future<String> postMarkdownItem(
         );
       }
     }
-    await request.send().timeout(const Duration(seconds: 30));
-    return 'OK';
+    http.StreamedResponse response =
+        await request.send().timeout(const Duration(seconds: 30));
+    if ([200, 201].contains(response.statusCode)) return 'OK';
+    // the server's reason, as it sent it
+    String reason = '';
+    try {
+      reason = jsonDecode(await response.stream.bytesToString())['msg'] ?? '';
+    } catch (_) {}
+    return reason.isNotEmpty
+        ? reason
+        : 'Not published - the server said ${response.statusCode}';
   } catch (e) {
     if (e is TimeoutException) {
       developer.log('Request timed out', name: 'error');
@@ -1291,6 +1275,22 @@ Future<String> postMarkdownItem(
       developer.log('Error posting article: ${e.toString()}', name: 'error');
     }
     return 'error posting $type markdown: ${e.toString()}';
+  }
+}
+
+/// The order of the shop's items, first to last, as its admin has dragged
+/// them. True when the server kept it.
+Future<bool> postShopOrder(List<String> ids) async {
+  try {
+    http.Response response = await postWebData(
+        uri: Uri.parse('$urlShopItem/order'),
+        body: jsonEncode({'ids': ids}),
+        secure: true);
+    return [200, 201].contains(response.statusCode);
+  } catch (e) {
+    developer.log('Error posting the shop order: ${e.toString()}',
+        name: 'error');
+    return false;
   }
 }
 
@@ -1420,13 +1420,20 @@ Future<GroupMember> getUserByEmail(String email) async {
   }
 }
 
-Future<bool> checkEmail({required String email}) async {
+/// Whether this email is [registered]. If it isn't, [beta] says it was
+/// confirmed on the website's Join the beta page, so registering needs no
+/// emailed code. null when the server couldn't be asked - that isn't the same
+/// as not registered.
+Future<({bool registered, bool beta})?> checkEmail(
+    {required String email}) async {
   try {
     final http.Response response = await getWebData(
         uri: Uri.parse('$urlUser/check/${email.toLowerCase()}'), secure: false);
-    return response.statusCode == 200;
+    if (response.statusCode == 200) return (registered: true, beta: false);
+    if (response.statusCode != 404) return null;
+    return (registered: false, beta: jsonDecode(response.body)['beta'] == true);
   } catch (e) {
     debugPrint('Error ${e.toString()}');
-    return false;
+    return null;
   }
 }

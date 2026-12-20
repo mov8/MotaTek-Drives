@@ -41,6 +41,8 @@ class _ManeuverTileState extends State<ManeuverTile> {
   Widget build(BuildContext context) {
     try {
       Widget tile = Material(
+        // the Card's own white shows, with its round corners
+        type: MaterialType.transparency,
         child: ListTile(
             shape: const RoundedRectangleBorder(
               borderRadius: BorderRadius.all(Radius.circular(10)),

@@ -1,3 +1,51 @@
+AFTER THE NEC SHOW (logged 13 Nov 2026)
+=======================================
+1. Auto-route trips: publish only once driven or changed. Agreed in October,
+   never built - the server only counts whether a saved trip came from
+   Auto-route. The server should refuse an unchanged, undriven Auto-route trip
+   and the app should say why. (Drives' own checked starter trips are exempt.)
+   TO THINK ABOUT: clubs loading many existing trips mustn't be put off.
+   Their own trips aren't Auto-route's, so the rule doesn't touch them, and
+   any change counts. Softer options: trust club admins, or publish at once
+   labelled "Not yet driven". Ask clubs at the show how they keep their
+   routes now (GPX files? route sheets?) - "import a GPX file" may be what
+   they really need.
+2. Starter trips: about 30-50 Auto-route trips in the popular driving areas,
+   checked before publishing, from a "Drives team" account. Ask beta testers
+   and pilot clubs to do one each in their home area.
+3. Beta testers: a list in the control panel with "Send download link", a
+   personal download link for each tester, and a "new version" email to all.
+4. Google Play: developer account (organisation, D-U-N-S number), app bundle,
+   proper build numbers, background location (keep or drop?), delete-account
+   in the app and on the web, privacy policy, Data safety form.
+5. Wallet: tokens charged at each plan's cost plus a margin. Then remove the
+   beta's 4-hour limit; a plan's 50-cent ceiling becomes the user's balance.
+6. B-roads from zoom 9: change the tile builder's rule, rebuild the tiles
+   (a fresh OpenStreetMap download), upload to the Droplet.
+7. To decide: PC-to-phone trips for registered users (the phone link for
+   everyone, then private sync of Favourites); a one-time tip explaining the
+   crosshair when first using Create manually.
+8. Small fixes: the website's Feedback form emails with the beta-invitation
+   template; the website has no logo.png (blank browser-tab icon); make the
+   release build stop if the signing key is missing.
+9. Housekeeping: back up the release keystore away from this PC; remove one
+   of the two Dockers in WSL; change the dev mail password and secret keys if
+   the live server uses the same ones.
+10. "Get the Android app" banner in the web version: testers on an Android
+    phone may use the browser version, which is a poorer experience. After the
+    first beta release, show a slim dismissible bar at the top of the web
+    shell (_webShell in lib/main.dart) on Android phone browsers only (not PC,
+    iPhone or an installed web app), linking to the website's Join the beta
+    page (the Play Store once the app is on Google Play). Remember "dismissed"
+    in Hive. Show it only once a release exists (a small public API endpoint,
+    or switch it on in the code at the first release). Use the same phone test
+    as the website's beta.js. Maybe also a short note beside "Plan a drive" on
+    the website for Android visitors. Needs a web rebuild and droplet deploy.
+11. Suggestions from the show:
+    -
+    -
+    -
+
 To do: 
 make sure the turn by turn distances change correcty
 add re-routing

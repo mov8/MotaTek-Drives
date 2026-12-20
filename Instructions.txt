@@ -72,6 +72,14 @@ be changes to setState(() {});  which in fairness the docs do state,
 3 dart run build_runner clean 
 4 dart run build_runner build --delete-conflicting-outputs 
 
+Switching between servers:
+flutter run --dart-define=DRIVES_API=https://drives.motatek.com/
+
+
+
+VS COde's launch configuration:
+"args": ["--dart-define=DRIVES_API=https://drives.motatek.com/"]
+
 Warning: In index.html:45: Flutter's service worker is deprecated and will be removed in a future Flutter release. See https://github.com/flutter/flutter/issues/156910 for more details.
 Warning: In index.html:59: "FlutterLoader.loadEntrypoint" is deprecated. Use "FlutterLoader.load" instead. See https://docs.flutter.dev/platform-integration/web/initialization for more details.
 
@@ -114,12 +122,99 @@ DON'T FORGET TO CHANGE CONFIG.PY IF GOING FROM LOCAL TO REMOTE HOST
 9 Remove the image to be replaced
 10 docker pull motatekjames/drives:latest
 11 docker-compose up -d  to start the backend running.
+12 optional docker exec root-api-1 python -m api.db.schema migrate
 12 Don't forget any changes to nginx.conf must be followed by building the nginx container.
 
 docker exec root-api-1 ls -la /api/secrets <-- Shows the content of folder /api/secrets
 
 docker exec -it root-db-1 /bin/bash     <-- get inside drives-db-1 container
 mariadb -uroot -pmysecret               <-- start mariadb in db container
+
+MARKDOWN TO HTML CONVERTER
+==========================
+https://markdowntohtml.com/
+
+============================
+RELEASING A NEW APK VERSION:
+============================
+1# UPDATE THE VERSION IN PUBSPEC.YAML
+2# UPDATE ANDROID/LATEST.JSON TO MATCH PUBSPEC. VERSION
+
+--dart-define=DRIVES_BETA=true is for the beta: the app opens on Register and
+can't be used until the tester is registered or logged in. Leave it out of the
+public release.
+
+to build a version that copes with 32 and 64 bit devices 95MB
+flutter build apk --release --dart-define=DRIVES_API=https://drives.motatek.com/ --dart-define=DRIVES_BETA=true
+
+    to build a 64 bit version only reduces size from 95MB to 55MB:
+3# flutter build apk --release --target-platform android-arm64 --dart-define=DRIVES_API=https://drives.motatek.com/ --dart-define=DRIVES_BETA=true
+
+Copy the apk to WSL - check the version
+4#  cp build/app/outputs/flutter-apk/app-release.apk //wsl.localhost/Ubuntu/home/james/Python-3.10.0/Drives/releases/drives-beta-0.9.0+2.apk
+    cp android/latest.json //wsl.localhost/Ubuntu/home/james/Python-3.10.0/Drives/releases/latest.json
+
+
+
+- The APK sits in C:\Users\james\Projects\Drives\mobile app\drives\build\app\outputs\flutter-apk\
+    The APK and latest.json Should be copied to ~Python-3.10.0/Drives/APK_beta then copied with scp to root/app/static/beta/
+    copying the APK to wsl
+
+5# Copy the APK from WSL to the Droplet 
+    scp releases/drives-beta-0.9.0+1.apk root@64.227.34.217:/root/app/static/beta/
+    scp releases/latest.json root@64.227.34.217:/root/app/static/beta/
+
+To test the APK on the phone:
+    In the terminal -  
+    $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"`
+    & $adb devices
+    & $adb install -r "build\app\outputs\flutter-apk\app-release.apk"
+
+
+
+==========================
+RELEASING THE WEB VERSION:
+==========================
+
+The APK sits in \users\james\projects\Drives\mobile app\drives\build\app\outputs
+# 1. Release build
+    flutter build web --release --base-href /static/web/ --dart-define=DRIVES_API=https://drives.motatek.com/ "--dart-define=DRIVES_BUILT=$(Get-Date -Format 'd MMM HH:mm')"
+    (DRIVES_BUILT is shown with the version, at the foot of the web app bar's menu)
+    The build lines places the web version into Drives/mobile app/drives/build/web
+
+    the --base-href /static/web sets base url for the web version in the Droplet
+    the --dart-define=DRIVES_API sets the app's api path as in constants.draft
+
+# 2. Pack the contents of build/web into releases\drives-web.tar.gz
+    tar -czf ../../releases/drives-web.tar.gz -C build/web .
+    tar -c = create z = use gzip f specifies the name of the archive 
+    the -C tells tar where to do the compression.
+
+# 3. Copy it to WSL, where you run scp from
+    cp ../../releases/drives-web.tar.gz //wsl.localhost/Ubuntu/home/james/Python-3.10.0/Drives/releases/
+    the tarball sits in .../Projects/Drives/releases and copies to to /Python-3.10.0/Drives/releases
+
+# 4. In Python-3.10.0/Drives Copy the file to the Droplet
+    scp "releases/drives-web.tar.gz" root@64.227.34.217:/root/app/
+
+# 4. In the Droplet 
+    ssh root@64.227.34.217
+    mkdir -p /root/app/static/web && tar --no-same-owner -xzf /root/app/drives-web.tar.gz -C /root/app/static/web && rm /root/app/drives-web.tar.gz
+================
+
+
+=====================================================
+BETA UPDATES - TO BE RUN TO UPDATE BETA ONCE STARTED:
+=====================================================
+Set the version: increase it in pubspec.yaml, especially the number after +.
+Build: include --dart-define=DRIVES_BETA=true, and give the APK the versioned file name.
+Update latest.json: set its version, file and notes.
+Upload: copy the APK to /root/app/static/beta/ on the Droplet, then upload latest.json last. The website then offers the new version, with no API rebuild.
+Preview the announcement: on the Droplet, this lists who would be emailed without sending anything:
+docker exec -it root-api-1 flask beta announce --dry-run
+Send it: run the same command without --dry-run. You can add --limit 5 to send a smaller batch first.
+Have 
+
 
 Git stash
 git stash <-- reverts back to last commit
@@ -150,6 +245,20 @@ Claude Migrate
 4 Runs each file that isn't recorded yet, and records it.
 5 Skips everything already recorded, which is why a second run just says up to date.
 
+docker logs root-api-1 --tail 50
+docker exec root-api-1 python -m api.db.schema migrate
+ls -l /root/app/drives-web.tar.gz /root/app/static/web/main.dart.js
+
+================
+docker cp /root/places.csv root-api-1:/tmp/places.csv
+docker exec -it root-api-1 python -m api.db.places load /tmp/places.csv
+
+docker exec root-api-1 rm /tmp/places.csv
+rm /root/places.csv
+
+
+
+
 
 In WSL Python-3.10.0
 ensure the configuration file is set to WSL 
@@ -179,3 +288,104 @@ In Project settings → Service accounts, choose Generate new private key. This 
 Both places are already in the ignore lists.
 
 In Project settings → Cloud Messaging, check that "Firebase Cloud Messaging API (V1)" shows Enabled.
+
+Mark the text you want with a small Hugo shortcode that wraps it and gives it a key naming the app control it belongs to. The website shows the text as normal, and later Hugo can collect every marked piece into a file the app reads. Nothing else about how you write the docs changes.
+
+**1. Add this shortcode to the Hugo project** as `layouts/shortcodes/help.html`. Without it Hugo stops with "shortcode not found" the first time you use it:
+
+```
+{{- /* Help bubble text: shown as normal here; the app collects it by its
+       key (Projects/Drives, help bubbles). Usage:
+       {{< help "chip.saveTrip" >}}Text that reads on its own.{{< /help >}} */ -}}
+{{- $key := .Get 0 -}}
+<span id="help-{{ replace $key "." "-" }}" class="help-text">{{ .Inner | .Page.RenderString }}</span>
+```
+
+The `id` gives each piece an anchor, so a bubble's **More** link can open the web page at exactly that spot.
+
+**2. Wrap the text in the docs**, for example in `my_trip.md`:
+
+```
+This Chip ![chip](action_chips/createManually.png "inline")
+{{< help "chip.createManually" >}}opens a new trip: you place waypoints on the map
+and Drives joins them up along the roads.{{< /help >}}
+```
+
+**What makes good bubble text**
+- **It reads on its own,** with no "as shown above" or "image item 3". The bubble appears without the page around it.
+- **It's short:** one to three sentences, about 250 characters at most. Put the detail in the page.
+- **Text only inside the wrapper.** Keep images, icons and callouts like `> [!TIP]` outside it. **Bold** is fine.
+- **One key per control.** Use each key once across all the docs; if the same key appears twice, the app would only keep one of them.
+
+**Keys** are the kind of thing, then the app's own name for it:
+
+
+The chip and menu names above are the exact ones in the app's code. The `page.`, `setting.` and `fab.` ones are my suggestions, so if you invent a key for something else, just tell me and I'll match it in the app.
+
+**Getting the text into the app (later, when you un-park it)**
+- I'd add a page to the Hugo site that builds a `help.json` file of key → text → link from everything you've marked.
+- The app would ship with a copy for use offline, refresh it from the website, and show the text when a control is long-pressed, with **More** opening the page.
+- `my_trip.md` is still `draft: true`, and Hugo leaves drafts out of a normal build, so the docs will need publishing (or building with `-D`) before their bubble text shows up.
+
+I can add the shortcode to the copy of the Hugo project on this machine if that's where it'll end up; otherwise copy it across to the machine you're writing on.
+
+My quick check of the live server couldn't run just now because of a temporary fault, so I haven't confirmed the deploy from here.
+
+TESTING LOADING THE BETA:
+=========================
+To test the loading have to delete any previous records
+
+1# Get into Droplet ssh root@64.227.34.217
+2# Get into Mariadb container  docker exec -it root-db-1 /bin/bash
+3# mariadb -uroot -pmysecret
+4# use drives;
+5# run the following queries
+    DELETE d FROM beta_downloads d JOIN beta_testers t ON t.id = d.tester_id
+    WHERE t.email = 'james@eggxactly.com';
+    DELETE FROM beta_testers   WHERE email = 'james@eggxactly.com';
+    DELETE FROM beta_codes     WHERE email = 'james@eggxactly.com';
+    DELETE FROM validate_users WHERE email = 'james@eggxactly.com';
+
+TESTING RE-ROUTING:
+===================
+flutter run -d chrome --web-port 8090 --dart-define=DRIVES_REPLAY=true --dart-define=DRIVES_API=https://drives.motatek.com/
+Create a trip with a few waypoints and save it.
+Create a new trip called Debug that deviates from the previous trip.
+In my_trip_item.dart 541 change debuggingRoute = 'Debug' 
+Rebuild app load first trip, and follow drive.
+
+TESTING GROUP DRIVES:
+=====================
+Have to use the Local server.
+To activate venv in /Drives$ source ../motatek/venv/bin/activate
+To load the simulation /Drives$ python tools/group_drive_sim.py setup
+Start the WSL local server.
+Build the app to run on Chrome using the local server. 
+flutter run -d chrome --web-port 8090 --dart-define=DRIVES_REPLAY=true --dart-define=DRIVES_API=http//127.0.0.1:5001/
+
+UPDATING ANTHROPIC KEYS:
+========================
+There is a bookmark for the Claude in FireFox - login using Google - james.seddon64@google.com
+https://platform.claude.com/settings/keys create a new key 
+Copy key and place it in /Python-3.10.0/Drives/keys/anthropic_key.txt
+Copy the key to the Droplet: scp keys/anthropic_key.txt root@64.227.34.217:/root/app/secrets/
+
+CONFIGURING CLADE IN VSCODE:
+============================
+**Restoring a previous session**
+
+- **In the VS Code extension:** open the Claude panel and click the Past Conversations (clock) icon at the top. Pick the session and it reopens with its history.
+- **In the terminal:** `claude --resume` shows a picker of earlier sessions. `claude --continue` reopens the most recent one. Typing `/resume` inside a running session does the same as `--resume`.
+- Sessions are stored per project folder. Open VS Code on the same folder, `c:\Users\james\Projects\Drives\mobile app\drives`, or the session won't be listed.
+
+**Keeping Claude on the right without a new editor group**
+
+Opening Claude as an editor tab is what creates the extra group. Put it in a sidebar instead:
+
+1. Open the Secondary Side Bar with `Ctrl+Alt+B` (View > Appearance > Secondary Side Bar). It's on the right by default.
+2. Drag the Claude icon from the Activity Bar, or the Claude tab if it's open in the editor, onto that right-hand bar. VS Code remembers the position.
+3. Alternatively, right-click the Claude icon in the Activity Bar and choose "Move to Secondary Side Bar".
+
+If new Claude sessions keep opening as editor tabs, check the extension's setting for where it opens. I believe it's `claudeCode.preferredLocation`, with sidebar or panel as the options. Search "claude location" in Settings to confirm the name, because I haven't verified it here.
+
+My `/verify` run stopped because you declined my question about what to verify. Tell me the target when you want to continue. A web smoke test of the main pages would be my suggestion.

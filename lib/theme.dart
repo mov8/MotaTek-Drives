@@ -13,8 +13,7 @@ class DrivesColours {
   /// AI assist, and Write it for me - so what the AI does stands out
   final Color ai;
 
-  /// Quieter controls: the drawer's handle, swipe-to-delete, the web's page
-  /// buttons, hints
+  /// Quieter controls: the drawer's handle, swipe-to-delete, hints
   final Color neutral;
 
   /// Headings and labels on white or pale backgrounds
@@ -33,6 +32,14 @@ class DrivesColours {
   static DrivesColours current = const DrivesColours();
 }
 
+/// Every tile - a card, or an RrExpansionTile - has the same shadow and the
+/// same space round it: [tileGap] between two, and at each side. Cards take
+/// these from the theme, so they aren't set on each one.
+const double tileElevation = 4;
+const double tileGap = 10;
+const EdgeInsets tileMargin =
+    EdgeInsets.symmetric(horizontal: tileGap, vertical: tileGap / 2);
+
 /// The whole app's theme, from its colours. (Without one, anything that
 /// didn't set its own colour took Flutter's default - purple.)
 ThemeData drivesTheme([DrivesColours? colours]) {
@@ -43,6 +50,13 @@ ThemeData drivesTheme([DrivesColours? colours]) {
   );
   return ThemeData(
     colorScheme: scheme,
+    cardTheme: const CardThemeData(
+      color: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shadowColor: Colors.black,
+      elevation: tileElevation,
+      margin: tileMargin,
+    ),
     appBarTheme: AppBarTheme(
       backgroundColor: c.brand,
       foregroundColor: Colors.white,
@@ -60,6 +74,38 @@ ThemeData drivesTheme([DrivesColours? colours]) {
     bottomSheetTheme: const BottomSheetThemeData(constraints: BoxConstraints()),
   );
 }
+
+/// The text typed into the boxes on Log in and Register
+const TextStyle formTextStyle = TextStyle(fontSize: 20, color: Colors.black);
+
+/// Those boxes
+InputDecoration formDecoration(String label, {Widget? suffixIcon}) =>
+    InputDecoration(
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      labelText: label,
+      labelStyle: TextStyle(fontSize: 18, color: DrivesColours.current.ink),
+      suffixIcon: suffixIcon,
+      counterText: '',
+    );
+
+/// Switches that show on a blue page as well as a white one: green with a tick
+/// when on, grey when off. (The theme's own on switch is the brand blue, so on
+/// the setup page only its white dot could be seen.)
+final SwitchThemeData drivesSwitchTheme = SwitchThemeData(
+  trackColor: WidgetStateProperty.resolveWith((states) =>
+      states.contains(WidgetState.selected)
+          ? Colors.green.shade600
+          : Colors.blueGrey.shade100),
+  trackOutlineColor: const WidgetStatePropertyAll(Colors.white),
+  thumbColor: WidgetStateProperty.resolveWith((states) =>
+      states.contains(WidgetState.selected)
+          ? Colors.white
+          : Colors.blueGrey.shade600),
+  thumbIcon: WidgetStateProperty.resolveWith((states) =>
+      states.contains(WidgetState.selected)
+          ? Icon(Icons.check, color: Colors.green.shade800)
+          : null),
+);
 
 /// AI assist's own colours - wrap an AI part in Theme(data: aiTheme(...))
 /// and its buttons, chips and progress take the AI colour

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '/classes/classes.dart';
 import '/services/services.dart';
 import '/theme.dart';
+import '/classes/chip_shortcuts.dart';
 
 /// Admin (web only): stops a user using Drives. The API disables the
 /// account - the email and login are scrambled, so they can't log in -
@@ -17,20 +18,23 @@ class DeleteUserForm extends StatefulWidget {
 }
 
 class _DeleteUserFormState extends State<DeleteUserForm> {
-  late AutoCompleteAsyncController _controller;
-  final List<String> dropdownOptions = [];
-  String _email = '';
+  late Future<List<Map<String, String>>?> _loaded;
+  String _search = '';
+  String _email = ''; // the one ticked
 
   @override
   void initState() {
     super.initState();
-    _controller = AutoCompleteAsyncController();
+    _loaded = _loadUsers();
   }
 
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
+  /// In alphabetical order of name - or null if they couldn't be fetched
+  Future<List<Map<String, String>>?> _loadUsers() async {
+    final List<Map<String, String>>? users = await getUsers();
+    String sorted(Map<String, String> user) =>
+        '${user['name']} ${user['email']}'.trim().toLowerCase();
+    users?.sort((a, b) => sorted(a).compareTo(sorted(b)));
+    return users;
   }
 
   @override
@@ -39,59 +43,96 @@ class _DeleteUserFormState extends State<DeleteUserForm> {
       heading: 'Remove user',
       prompt: 'Stop a user using Drives',
       textColor: DrivesColours.current.ink,
-      content: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 30, 20, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AutocompleteAsync(
-              controller: _controller,
-              options: dropdownOptions,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                hintText: "Enter the user's email address",
-                labelText: 'Email address',
-              ),
-              keyboardType: TextInputType.emailAddress,
-              onSelect: (chosen) => setState(() => _email = chosen),
-              onChange: (text) => setState(() => _email = text),
-              onUpdateOptionsRequest: (query) => getDropdownItems(query),
-            ),
-            const SizedBox(height: 20),
-            const Text(
-                "Their account is disabled: they can't log in again with this "
-                'email. Their published trips stay - remove them with Remove '
-                'trips.',
-                style: TextStyle(fontSize: 16)),
-            const SizedBox(height: 20),
-            ActionChip(
-              onPressed: _email.contains('@') ? _confirmRemove : null,
-              backgroundColor: Colors.blue,
-              disabledColor:
-                  Colors.blue.shade200, // until there's something to remove
-              avatar:
-                  const Icon(Icons.person_off_outlined, color: Colors.white),
-              label: const Text('Remove user',
-                  style: TextStyle(fontSize: 18, color: Colors.white)),
-            ),
-          ],
-        ),
+      content: FutureBuilder<List<Map<String, String>>?>(
+        future: _loaded,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.data == null) {
+            return const Center(child: Text("The users couldn't be fetched."));
+          }
+          return _list(snapshot.data!);
+        },
       ),
     );
   }
 
-  Future<void> getDropdownItems(String query) async {
-    dropdownOptions
-      ..clear()
-      ..addAll(await getApiOptions(value: query));
-    if (mounted) setState(() {});
+  Widget _list(List<Map<String, String>> users) {
+    final String search = _search.trim().toLowerCase();
+    final List<Map<String, String>> found = [
+      for (var user in users)
+        if ('${user['name']}\n${user['email']}'.toLowerCase().contains(search))
+          user
+    ];
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+        child: TextField(
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+            isDense: true,
+            filled: true,
+            fillColor: Colors.white,
+            prefixIcon: Icon(Icons.search),
+            hintText: 'Search by name or email address',
+          ),
+          onChanged: (text) => setState(() => _search = text),
+        ),
+      ),
+      Expanded(
+        child: ListView.builder(
+          itemCount: found.length,
+          itemBuilder: (context, index) {
+            final String email = found[index]['email']!;
+            final String name = found[index]['name']!;
+            return Card(
+              key: ValueKey(email),
+              child: CheckboxListTile(
+                title: Text(name.isEmpty ? email : name,
+                    style: const TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.bold)),
+                subtitle: name.isEmpty ? null : Text(email),
+                // one at a time
+                value: email == _email,
+                onChanged: (value) =>
+                    setState(() => _email = value! ? email : ''),
+              ),
+            );
+          },
+        ),
+      ),
+      const Padding(
+        padding: EdgeInsets.fromLTRB(10, 6, 10, 0),
+        child:
+            Text("Their account is disabled: they can't log in again with this "
+                'email. Their published trips stay - remove them with Remove '
+                'trips.'),
+      ),
+      Padding(
+        padding: const EdgeInsets.all(10),
+        child: ChipShortcuts.forPanel(
+          shortcuts: {if (_email.isNotEmpty) 'r': _confirmRemove},
+          child: ActionChip(
+            onPressed: _email.isEmpty ? null : _confirmRemove,
+            backgroundColor: Colors.blue,
+            disabledColor:
+                Colors.blue.shade200, // until there's someone to remove
+            avatar: const Icon(Icons.person_off_outlined, color: Colors.white),
+            label: ChipShortcuts.label('Remove user', 'r',
+                style: const TextStyle(fontSize: 18, color: Colors.white)),
+          ),
+        ),
+      ),
+    ]);
   }
 
   Future<void> _confirmRemove() async {
+    final String email = _email;
     bool? ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text('Remove $_email?'),
+        title: Text('Remove $email?'),
         content: const Text("They won't be able to log in to Drives again."),
         actions: [
           TextButton(
@@ -104,16 +145,16 @@ class _DeleteUserFormState extends State<DeleteUserForm> {
       ),
     );
     if (ok != true) return;
-    bool removed = await deleteWebUser(uriMap: {'email': _email});
+    bool removed = await deleteWebUser(uriMap: {'email': email});
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(removed
-            ? '$_email has been removed'
-            : "$_email couldn't be removed")));
+            ? '$email has been removed'
+            : "$email couldn't be removed")));
     if (removed) {
       setState(() {
         _email = '';
-        dropdownOptions.clear();
+        _loaded = _loadUsers();
       });
     }
   }

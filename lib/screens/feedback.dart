@@ -1,8 +1,8 @@
+import '/helpers/version_helpers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:universal_io/io.dart';
 import '/classes/classes.dart';
-import '/constants.dart';
 import '/models/models.dart';
 import '/services/services.dart';
 import '/theme.dart';
@@ -36,9 +36,15 @@ class _FeedbackFormState extends State<FeedbackForm> {
   final String _screen =
       _pages.elementAtOrNull(NavigationService().page) ?? 'Drives';
 
-  String get _version =>
-      '${appVersion['major']}.${appVersion['minor']}.${appVersion['patch']} '
-      '${appVersion['suffix']}';
+  String _version = ''; // shown under the box, and sent with the feedback
+
+  @override
+  void initState() {
+    super.initState();
+    appVersionText().then((version) {
+      if (mounted) setState(() => _version = version);
+    });
+  }
 
   String get _platform => kIsWeb ? 'web' : Platform.operatingSystem;
 

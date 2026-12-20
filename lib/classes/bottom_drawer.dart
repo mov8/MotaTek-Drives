@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:universal_io/universal_io.dart';
 import '../constants.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import '/theme.dart';
@@ -248,8 +248,6 @@ class _BottomDrawerState extends State<BottomDrawer>
           _tiles = shredTrips();
         case BottomDrawerItems.planner:
           _tiles = [const PlannerPanel()];
-        case BottomDrawerItems.tripDetails:
-          _tiles = [const TripDetailsPanel()];
         default:
           _tiles = shredCurrentTripItemData();
           break;
@@ -466,11 +464,25 @@ class _BottomDrawerState extends State<BottomDrawer>
 
   bool _isSheetContentExpanded = false;
 
+  /// Put away showing the steps, it has the trip again when opened - there
+  /// was no other way back to it
+  void _leaveSteps() {
+    if (_content == BottomDrawerItems.maneuvers) {
+      setContent(BottomDrawerItems.trip, null, open: false);
+    }
+  }
+
   void _toggleSheet() {
     developer.log('BottomDrawer()._toggleSheet()', name: '_keyboard_');
     setState(() {
       _isSheetContentExpanded = !_isSheetContentExpanded;
     });
+    // once it has slid shut
+    if (!_isSheetContentExpanded) {
+      Future.delayed(const Duration(milliseconds: 500), () {
+        if (mounted && !_isSheetContentExpanded) _leaveSteps();
+      });
+    }
   }
 
   @override

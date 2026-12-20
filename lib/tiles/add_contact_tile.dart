@@ -1,202 +1,74 @@
 import 'package:flutter/material.dart';
 import '/constants.dart';
-import '/classes/classes.dart';
-import '/services/services.dart';
+import '/helpers/edit_helpers.dart';
+import '/theme.dart';
 
+/// Adding a contact, by the whole of their email address. (Addresses were
+/// suggested as it was typed, which showed anyone other users' addresses.)
 class AddContactTile extends StatefulWidget {
   final Function(bool)? onCancel;
   final Function(String)? onAddMember;
-  final Color color;
-  final double elevation;
-  const AddContactTile(
-      {super.key,
-      this.onCancel,
-      this.onAddMember,
-      this.color = Colors.white,
-      this.elevation = 5});
+  const AddContactTile({super.key, this.onCancel, this.onAddMember});
   @override
   State<AddContactTile> createState() => _AddContactTileState();
 }
 
 class _AddContactTileState extends State<AddContactTile> {
-  final List<String> _dropdownOptions = [];
-  List<bool> _fieldStates = [false, false, false];
-  late AutoCompleteAsyncController _controller1;
-  late TextEditingController _controller2;
-  late FocusNode _focusNode1;
-  late GroupMemberState _groupMemberState;
-  String _email = '';
-
-  @override
-  void initState() {
-    super.initState();
-    _controller1 = AutoCompleteAsyncController();
-    _controller2 = TextEditingController();
-    _focusNode1 = FocusNode();
-    _groupMemberState = GroupMemberState.none;
-    WidgetsBinding.instance
-        .addPostFrameCallback((_) => _controller1.setFocus());
-  }
+  final TextEditingController _email = TextEditingController();
 
   @override
   void dispose() {
-    _controller2.dispose();
-    _focusNode1.dispose();
+    _email.dispose();
     super.dispose();
+  }
+
+  bool get _complete => emailRegex.hasMatch(_email.text.trim());
+
+  void _add() {
+    if (_complete) widget.onAddMember?.call(_email.text.trim());
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_email.isEmpty) {
-      _focusNode1.requestFocus();
-    }
     return Card(
-      elevation: widget.elevation,
-      surfaceTintColor: widget.color,
-      child: ListTile(
-        title: Text(
-          "Email address of Drives user to add",
-          style: TextStyle(fontSize: 20, fontWeight: FontWeight.normal),
-        ),
-        subtitle: Column(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(
-              padding: EdgeInsetsGeometry.all(10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 1,
-                        child: AutocompleteAsync(
-                          controller: _controller1,
-                          options: _dropdownOptions,
-                          searchLength: 1,
-                          textInputAction: TextInputAction.done,
-                          decoration: InputDecoration(
-                            border: OutlineInputBorder(),
-                            hintText: 'Enter users email address',
-                            labelText: 'Email address',
-                            suffixIcon: _fieldStates[2]
-                                ? IconButton(
-                                    icon: Icon(Icons.check_circle_outline),
-                                    onPressed: () => {
-                                      if (widget.onAddMember != null)
-                                        {widget.onAddMember!(_email)},
-                                    },
-                                  )
-                                : IconButton(
-                                    icon: Icon(Icons.cancel_outlined),
-                                    onPressed: () => {
-                                      if (widget.onCancel != null)
-                                        widget.onCancel!(true),
-                                    },
-                                  ),
-                          ),
-                          keyboardType: TextInputType.emailAddress,
-                          onSelect: (chosen) async {
-                            _groupMemberState = GroupMemberState.registered;
-                            await addMemberFromApi(email: chosen);
-                            setState(() => _groupMemberState =
-                                GroupMemberState.registered);
-                          },
-                          onChange: (text) {
-                            _email = text;
-                            dataComplete();
-                          },
-                          onUpdateOptionsRequest: (query) =>
-                              getDropdownItems(query),
-                        ),
-                      ),
-                    ],
+            const Text('Email address of Drives user to add',
+                style: TextStyle(fontSize: 20)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _email,
+              autofocus: true,
+              keyboardType: TextInputType.emailAddress,
+              autocorrect: false,
+              inputFormatters: [LowerCaseTextFormatter()],
+              textInputAction: TextInputAction.done,
+              style: formTextStyle,
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _add(),
+              decoration: formDecoration(
+                'Email address',
+                suffixIcon: Row(mainAxisSize: MainAxisSize.min, children: [
+                  if (_complete)
+                    IconButton(
+                      tooltip: 'Add',
+                      icon: const Icon(Icons.check_circle_outline, size: 30),
+                      onPressed: _add,
+                    ),
+                  IconButton(
+                    tooltip: 'Cancel',
+                    icon: const Icon(Icons.cancel_outlined, size: 30),
+                    onPressed: () => widget.onCancel?.call(true),
                   ),
-                ],
+                ]),
               ),
             ),
           ],
         ),
       ),
     );
-  }
-
-  bool dataComplete() {
-    bool update = false;
-    bool complete = false;
-
-    _groupMemberState =
-        _fieldStates[2] ? _groupMemberState : GroupMemberState.none;
-
-    update = true;
-
-    /// Email address status:
-    /// doesn't match regex not a valid email yet
-    /// _dropdownOptions.empty()
-    ///   if _hasDroppeddown = newUser
-    ///   else could have selected own email from keyboard - have to check if on API
-    /// _dropdownOptions.contains(email) = a user
-    /// _dropdownOptions.notEmpty email not complete
-    ///
-
-    if (_groupMemberState == GroupMemberState.none) {
-      _fieldStates[2] = emailRegex.hasMatch(_email);
-
-      if (_fieldStates[2]) {
-        if (_dropdownOptions.contains(_email)) {
-          _groupMemberState = GroupMemberState.registered;
-          _fieldStates[0] = true;
-          _fieldStates[1] = true;
-          _dropdownOptions.clear();
-          addMemberFromApi(email: _email);
-          FocusManager.instance.primaryFocus?.unfocus();
-        } else if (_dropdownOptions
-            .where((em) => em.startsWith(_email))
-            .toList()
-            .isEmpty) {
-          _groupMemberState = GroupMemberState.isNew;
-          _controller1.setNextAction(nextAction: TextInputAction.next);
-          _fieldStates[0] = false;
-          _fieldStates[1] = false;
-        }
-        update = true;
-      } else {}
-    }
-    complete = _fieldStates[0] && _fieldStates[1] && _fieldStates[2];
-    if (update) {
-      if (_groupMemberState == GroupMemberState.isNew && complete) {
-        _groupMemberState = GroupMemberState.complete;
-      }
-      setState(() {});
-    }
-    return complete;
-  }
-
-  Future<bool> addMemberFromApi({required String email}) async {
-    if (_groupMemberState == GroupMemberState.registered) {
-      _groupMemberState = GroupMemberState.added;
-      _email = email;
-      _fieldStates = [true, true, true];
-      return true;
-    } else {
-      return false;
-    }
-  }
-
-  clearData({bool cancel = false}) {
-    _groupMemberState = GroupMemberState.complete; // _addMember = false;
-    _controller1.clear;
-    _controller2.clear;
-    _fieldStates = [false, false, false];
-    if (cancel && widget.onCancel != null) {
-      widget.onCancel!(true);
-    }
-  }
-
-  getDropdownItems(String query) async {
-    _dropdownOptions.clear();
-    if (query.isNotEmpty) {
-      _dropdownOptions.addAll(await getApiOptions(value: query));
-    }
   }
 }

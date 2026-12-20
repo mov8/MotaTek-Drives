@@ -250,8 +250,11 @@ class _AutocompletePlace extends State<AutocompletePlace> {
 
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, field) => _autocomplete(field));
+  }
+
+  Widget _autocomplete(BoxConstraints field) {
     return Autocomplete<Place>(
-      optionsMaxHeight: widget.optionsMaxHeight,
       optionsBuilder: (TextEditingValue textEditingValue) =>
           _getOptions(textEditingValue.text),
       displayStringForOption: (option) => option.name,
@@ -277,29 +280,39 @@ class _AutocompletePlace extends State<AutocompletePlace> {
           AutocompleteOnSelected<Place> onSelected, Iterable<Place> options) {
         // Over the map, the list takes the mouse - on the web a click on a
         // place went to the map underneath, so the map never moved to it
-        return PointerInterceptor(
-            child: Material(
-          color: Colors.white60,
-          child: ListView(
-            children: options.map((Place option) {
-              return Card(
-                elevation: 4,
-                color: const Color.fromRGBO(215, 234, 243, 1),
-                child: ListTile(
-                  tileColor: Colors.transparent,
-                  title: Text('${option.name} (${option.tag})',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  subtitle: Text('${option.street} ${option.town}'),
-                  leading: Icon(materialIcon(option.iconData), size: 30),
-                  onTap: () {
-                    onSelected(option);
-                  },
-                ),
-              );
-            }).toList(),
+        // Only as long as its places, and as wide as the box typed in -
+        // it filled the space below, hiding the map there
+        return Align(
+          alignment: Alignment.topLeft,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+                maxWidth: field.maxWidth, maxHeight: widget.optionsMaxHeight),
+            child: PointerInterceptor(
+                child: Material(
+              color: Colors.transparent,
+              child: ListView(
+                padding: EdgeInsets.zero,
+                shrinkWrap: true,
+                children: options.map((Place option) {
+                  return Card(
+                    color: const Color.fromRGBO(215, 234, 243, 1),
+                    child: ListTile(
+                      tileColor: Colors.transparent,
+                      title: Text('${option.name} (${option.tag})',
+                          style: TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.bold)),
+                      subtitle: Text('${option.street} ${option.town}'),
+                      leading: Icon(materialIcon(option.iconData), size: 30),
+                      onTap: () {
+                        onSelected(option);
+                      },
+                    ),
+                  );
+                }).toList(),
+              ),
+            )),
           ),
-        ));
+        );
       },
       onSelected: (chosen) {
         if (widget.onSelect != null) {

@@ -1,11 +1,11 @@
 {
-    "name": "drives",
-    "short_name": "drives",
+    "name": "MotaTek Drives",
+    "short_name": "Drives",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#2196F3",
+    "theme_color": "#2196F3",
+    "description": "Plan, share and follow enjoyable drives.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

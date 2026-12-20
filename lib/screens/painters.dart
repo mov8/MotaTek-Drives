@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'dart:math';
 import '/constants.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 
 class TargetPainter extends CustomPainter {
   final double top;

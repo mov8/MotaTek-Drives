@@ -294,10 +294,12 @@ class _PayerDetailsState extends State<_PayerDetails> {
     double balance = (row['balance'] ?? 0).toDouble();
     return ListView(padding: const EdgeInsets.all(12), children: [
       _heading(row['name'] ?? ''),
+      if (row['kind'] == 'all') const _Usage(),
       Wrap(spacing: 12, runSpacing: 12, children: [
         _section('This month', [
           _figure('Members', '${row['members'] ?? 0}'),
-          _figure('Auto-route so far', _dollars.format(row['ai_month_cost'] ?? 0)),
+          _figure(
+              'Auto-route so far', _dollars.format(row['ai_month_cost'] ?? 0)),
           _figure('Income', _pounds.format(row['income_month'] ?? 0)),
           _figure('Balance', _pounds.format(balance), warn: balance < 0),
           if (_club) ...[
@@ -619,6 +621,132 @@ class _PrivateUsersState extends State<_PrivateUsers> {
   }
 }
 
+/// All of Drives as it stands: users, active users and trips published - and,
+/// once anyone has asked to join, the beta's numbers
+class _Usage extends StatefulWidget {
+  const _Usage();
+
+  @override
+  State<_Usage> createState() => _UsageState();
+}
+
+class _UsageState extends State<_Usage> {
+  Map? _seen;
+
+  @override
+  void initState() {
+    super.initState();
+    ConsoleService().usage().then((result) {
+      if (mounted && result.$1 is Map) setState(() => _seen = result.$1);
+    });
+  }
+
+  Widget _count(String label, Object? value) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Row(children: [
+          Expanded(child: Text(label)),
+          Text('${value ?? 0}',
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+        ]),
+      );
+
+  Widget _note(String words) => Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text(words, style: const TextStyle(fontSize: 12)),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    Map? seen = _seen;
+    if (seen == null) return const SizedBox.shrink();
+    Map users = seen['users'] ?? {};
+    Map trips = seen['trips'] ?? {};
+    Map? beta = seen['beta'];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Wrap(spacing: 12, runSpacing: 12, children: [
+          _section('Users and trips', [
+            _count('Users', users['total']),
+            _count('New this month', users['new_this_month']),
+            _count('Active today', users['active_today']),
+            _count('Active in the last 7 days', users['active_7_days']),
+            _count('Active in the last 30 days', users['active_30_days']),
+            const Divider(),
+            _count('Trips published', trips['published']),
+            _count('Published this month', trips['published_this_month']),
+            _count('Users who have published', trips['publishers']),
+            _note(seen['counting_from'] == null
+                ? 'Active users are counted from now on.'
+                : 'Active: logged in and using Drives. Counted since '
+                    '${_date(seen['counting_from'])}.'),
+          ]),
+          if (beta != null)
+            _section('Beta testers', [
+              _count('Joined (email confirmed)', beta['joined']),
+              _count('  with an Android phone', beta['android']),
+              _count('  with an iPhone', beta['iphone']),
+              _count('Asked, not yet confirmed', beta['unconfirmed']),
+              _count('Downloaded the app', beta['downloaded']),
+              if (beta['version'] != null)
+                _count('  latest, ${beta['version']}', beta['on_version']),
+              _count('Have a Drives account', beta['registered']),
+              _count('Active in the last 7 days', beta['active_7_days']),
+              _count('Active in the last 30 days', beta['active_30_days']),
+              _count('Trips they have published', beta['trips_published']),
+              _note("A download doesn't show that the app was installed."),
+            ]),
+        ]),
+        if (beta != null) ...[
+          const SizedBox(height: 12),
+          _betaMonths(List<Map>.from(beta['months'] ?? [])),
+        ],
+      ]),
+    );
+  }
+
+  Widget _betaMonths(List<Map> months) {
+    const List<(String, String)> columns = [
+      ('Joined', 'joined'),
+      ('Downloaded', 'downloaded'),
+      ('New accounts', 'registered'),
+      ('Active', 'active'),
+      ('Published', 'trips_published'),
+    ];
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Beta month by month',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: DataTable(
+              columnSpacing: 22,
+              dataRowMinHeight: 32,
+              dataRowMaxHeight: 36,
+              columns: [
+                const DataColumn(label: Text('Month')),
+                for (var (label, _) in columns)
+                  DataColumn(label: Text(label), numeric: true),
+              ],
+              rows: [
+                for (Map m in months)
+                  DataRow(cells: [
+                    DataCell(Text(DateFormat('MMM yyyy')
+                        .format(DateTime.parse('${m['month']}-01')))),
+                    for (var (_, key) in columns)
+                      DataCell(Text('${m[key] ?? '-'}')),
+                  ]),
+              ],
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
 /// The last year, month by month
 class _MonthsTable extends StatefulWidget {
   final String scope;
@@ -649,10 +777,18 @@ class _MonthsTableState extends State<_MonthsTable> {
         'Month',
         (m) => DateFormat('MMM yyyy').format(DateTime.parse('${m['month']}-01'))
       ),
-      ('Members', (m) => '${m['members']}'),
+      (widget.everyone ? 'Users' : 'Members', (m) => '${m['members']}'),
       if (widget.everyone) ('New users', (m) => '${m['new_users'] ?? 0}'),
-      ('Auto-route', (m) => '${_dollars.format(m['ai_cost'])} (${m['ai_plans']})'),
-      ('Trips added', (m) => '${m['trips_added']} (${m['trips_added_ai']} Auto-route)'),
+      // none for the months before activity was recorded
+      ('Active', (m) => '${m['active_users'] ?? '-'}'),
+      (
+        'Auto-route',
+        (m) => '${_dollars.format(m['ai_cost'])} (${m['ai_plans']})'
+      ),
+      (
+        'Trips added',
+        (m) => '${m['trips_added']} (${m['trips_added_ai']} Auto-route)'
+      ),
       ('Published', (m) => '${m['trips_published']}'),
       ('Driven', (m) => '${m['trips_driven']}'),
       ('Messages', (m) => '${m['messages']}'),
@@ -830,14 +966,15 @@ class _SchemeCardState extends State<_SchemeCard> {
             const SizedBox(width: 8),
             Expanded(
                 child: TextField(
-                    controller: _plans, decoration: _field('Auto-route plans a day'))),
+                    controller: _plans,
+                    decoration: _field('Auto-route plans a day'))),
           ]),
           if (_forClubs) ...[
             const SizedBox(height: 8),
             TextField(
                 controller: _budget,
-                decoration:
-                    _field("Club's Auto-route budget, \$ a month (blank: no cap)")),
+                decoration: _field(
+                    "Club's Auto-route budget, \$ a month (blank: no cap)")),
           ],
           const SizedBox(height: 10),
           Row(children: [

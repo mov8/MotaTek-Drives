@@ -1,76 +1,74 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import '/models/other_models.dart';
 import '/services/services.dart';
+import '/models/other_models.dart';
 import '/screens/dialogs.dart';
 import '/classes/classes.dart';
 import '/constants.dart';
-import '/helpers/edit_helpers.dart';
 import '/helpers/hive_helpers.dart';
 import '/theme.dart';
 
+/// Registering (or choosing a new password after forgetting it), and - once
+/// registered - changing your details.
+///
+/// Registering proves the email address with a six digit code emailed to it.
+/// Beta testers don't need one: they confirmed their address on the website's
+/// Join the beta page (see checkEmail()).
 class SignupForm extends StatefulWidget {
-  final LoginState loginState;
-  const SignupForm({super.key, context, this.loginState = LoginState.register});
+  /// Given when the form is the way into the app (BetaWelcome): it has no
+  /// way back, and offers logging in instead - which an email with an account
+  /// goes to by itself, unless [resetting] its password
+  final VoidCallback? onLogin;
+
+  /// Called after registering, instead of popping the route
+  final VoidCallback? onRegistered;
+  final bool resetting;
+
+  const SignupForm(
+      {super.key, this.onLogin, this.onRegistered, this.resetting = false});
   @override
   State<SignupForm> createState() => _SignupFormState();
 }
 
 class _SignupFormState extends State<SignupForm> {
-  int manufacturer = 0;
-  int model = 0;
-  bool carData = false;
-  bool userExists = false;
-  String savedPassword = '';
-  bool dataComplete = false;
-  late Future<bool> _loadedOk;
-  List<String> titles = [
-    'Register as new user',
-    'Update your details',
-    'Reset your password'
-  ];
-  List<String> descriptions = [
-    'You will be emailed a six digit validation code.\n Please check your emails (including spam folder).\n You can then complete your registration.',
-    'Please update your details',
-    'You will be emailed a six digit validation code.\n Please check your emails (including spam folder).'
-  ];
-  List<String> captions = ['Register', 'Update', 'Reset'];
-  int mode = 0;
+  /// false: registering, or a new password. true: changing details
+  bool _editing = false;
+  bool _beta = false;
+  bool _checked = false; // the server has been asked about the email
+  bool _busy = false;
+  bool _seePassword = false;
   bool hasChanged = false;
-  bool complete = false;
-  final Key _formKey = GlobalKey<FormState>();
 
-  final ButtonStyle style = ElevatedButton.styleFrom(
-      minimumSize: const Size.fromHeight(60),
-      backgroundColor: Colors.blue,
-      shadowColor: Colors.grey,
-      elevation: 10,
-      textStyle: const TextStyle(fontSize: 30, color: Colors.white));
+  /// The password kept on this device, which the server needs to change details
+  String _savedPassword = '';
+
+  String _code = '';
+  String _currentPassword = '';
+  String _newPassword = '';
+  String _retyped = '';
+  String _message = ''; // what happened to the last request
+
+  late Future<bool> _loadedOk;
 
   @override
   void initState() {
-    super.initState;
-    userExists =
+    super.initState();
+    _savedPassword = Setup().user.password;
+    bool userExists =
         Setup().user.email.isNotEmpty && Setup().user.surname.isNotEmpty;
-    savedPassword = Setup().user.password;
-    mode = (userExists && savedPassword.length > 7) || Setup().jwt.isNotEmpty
-        ? 1
-        : 0;
-    debugPrint('mode: $mode');
-    _loadedOk = checkUserData();
-    complete = false;
-  }
-
-  @override
-  void dispose() {
-    super.dispose();
+    _editing =
+        (userExists && _savedPassword.length > 7) || Setup().jwt.isNotEmpty;
+    // Registering, the form waits to know whether a code is needed, so a beta
+    // tester never sees the code box come and go
+    _loadedOk = _editing
+        ? checkUserData()
+        : _lookUp(Setup().user.email).then((_) => checkUserData());
   }
 
   /// Logged in, their details from the server, so the boxes are filled in -
   /// those kept on the device can be missing (e.g. the web, after a reload)
   Future<bool> checkUserData() async {
-    if (Setup().jwt.isNotEmpty ||
-        (Setup().user.email.isNotEmpty && Setup().user.surname.isEmpty)) {
+    if (Setup().jwt.isNotEmpty) {
       try {
         // (the server ignores the email - it knows them by their login)
         await getUserDetails(
@@ -90,534 +88,334 @@ class _SignupFormState extends State<SignupForm> {
     return true;
   }
 
+  /// Whether this address needs no emailed code
+  Future<void> _lookUp(String email) async {
+    if (!emailRegex.hasMatch(email)) return;
+    final found = await checkEmail(email: email);
+    // still the same email once the answer arrives
+    if (!mounted || email != Setup().user.email) return;
+    if (found != null &&
+        found.registered &&
+        widget.onLogin != null &&
+        !widget.resetting) {
+      widget.onLogin!();
+    } else {
+      setState(() {
+        _checked = true;
+        _beta = found?.beta ?? false;
+      });
+    }
+  }
+
+  /// On the beta's way in, nothing is said about a code until the email shows
+  /// whether one is needed - most there need none
+  bool get _waitingForEmail =>
+      widget.onLogin != null && !widget.resetting && !_checked;
+
+  /// What is still needed before Register or Save - '' when nothing is
+  String _missing() {
+    final user = Setup().user;
+    if (user.forename.trim().isEmpty || user.surname.trim().isEmpty) {
+      return 'Please give your forename and surname';
+    }
+    if (!emailRegex.hasMatch(user.email)) {
+      return 'Please give your email address';
+    }
+    if (user.phone.trim().isEmpty) return 'Please give your phone number';
+    if (!_editing && !_beta && !RegExp(r'^\d{6}$').hasMatch(_code)) {
+      return 'Please type the six digit code from the email';
+    }
+    if (_editing && _savedPassword.isEmpty && _currentPassword.length < 8) {
+      return 'Please type your current password';
+    }
+    // a new password is optional when changing details
+    if (!_editing || _newPassword.isNotEmpty || _retyped.isNotEmpty) {
+      if (_newPassword.length < 8) {
+        return 'The password needs 8 characters or more';
+      }
+      if (_retyped != _newPassword) return "The two passwords don't match";
+    }
+    return '';
+  }
+
+  bool isComplete() => _missing().isEmpty;
+
+  void _changed(VoidCallback change) => setState(() {
+        change();
+        hasChanged = true;
+        _message = '';
+      });
+
+  Future<void> _sendCode() async {
+    if (!emailRegex.hasMatch(Setup().user.email)) {
+      setState(() => _message = 'Please give your email address first');
+      return;
+    }
+    setState(() => _message = 'Sending...');
+    bool sent = await postValidateUser(user: Setup().user);
+    if (!mounted) return;
+    setState(() => _message = sent
+        ? "We've emailed you a code - check your spam folder too"
+        : "Couldn't email you a code just now - please try again");
+  }
+
+  /// Registers, or saves the changed details
+  Future<void> register() async {
+    if (_busy || !isComplete()) return;
+    final user = Setup().user;
+    // The server's two fields: password proves who this is - the current one,
+    // or the emailed code, or nothing for a beta tester - and newPassword is
+    // the one to keep
+    if (_editing) {
+      user.password =
+          _savedPassword.isNotEmpty ? _savedPassword : _currentPassword;
+    } else {
+      user.password = _beta ? '' : _code;
+    }
+    user.newPassword = _newPassword;
+    setState(() {
+      _busy = true;
+      _message = '';
+    });
+
+    Map<String, dynamic> status = await postUser(user: user, register: true);
+
+    if (status['code'] == 201) {
+      if (user.newPassword.isNotEmpty) user.password = user.newPassword;
+      user.newPassword = '';
+      _savedPassword = user.password;
+      await saveUserLocally(user);
+      await Setup().saveUser();
+      Setup().save();
+      ClubService().refresh();
+      MapService().persistentAppBarController?.refresh();
+      MapService().webAppBarController?.update();
+      // registered, or their details changed - AI assist, if they haven't
+      // got it
+      Future.delayed(const Duration(milliseconds: 500), offerAiAssist);
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        hasChanged = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(_editing
+              ? 'Your details are saved'
+              : "Welcome to Drives - you're logged in")));
+      if (!_editing) {
+        // On the web the form is in the SideDrawer, not a page of its own
+        if (widget.onRegistered != null) {
+          widget.onRegistered!();
+        } else if (kIsWeb) {
+          MapService().sideDrawerController?.restore();
+        } else {
+          Navigator.pop(context);
+        }
+      }
+      return;
+    }
+
+    user.password = _savedPassword;
+    user.newPassword = '';
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      switch (status['code']) {
+        case 400:
+          _message = 'Please check all the boxes';
+        case 401:
+          _message = 'Password is incorrect';
+        case 404:
+          if (_beta) _beta = false; // so the code box shows
+          _message = 'The code is wrong or missing - please check the latest '
+              'email, or tap Email me a code';
+        default:
+          _message = "Couldn't save - check your internet connection";
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    Widget content = FutureBuilder<bool>(
+      future: _loadedOk,
+      builder: (BuildContext context, snapshot) {
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        return FormCard(child: _form());
+      },
+    );
     if (kIsWeb) {
       return ScreensAppBarBottom(
-        prompt: myDetailsLabel(),
+        heading: _editing ? 'Edit my details' : 'Register my details',
         textColor: DrivesColours.current.ink,
         updateHeading: 'You have changed your details.',
         updateSubHeading: 'Press Save to confirm the changes or Ignore',
-        update: hasChanged && isComplete(),
-        updateMethod: (update) => register(update: update),
-        content: FutureBuilder<bool>(
-          future: _loadedOk,
-          builder: (BuildContext context, snapshot) {
-            if (snapshot.hasError) {
-              debugPrint('Snapshot error: ${snapshot.error}');
-            } else if (snapshot.hasData) {
-              // On a card, as the drawer's other forms are
-              return SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                child: Card(
-                  elevation: 5,
-                  color: Colors.white,
-                  child: Column(children: [
-                    portraitView(scrolls: false),
-                    if (mode == 1) _saveButton(),
-                  ]),
-                ),
-              );
-            } else {
-              return const SizedBox(
-                width: double.infinity,
-                height: double.infinity,
-                child: Align(
-                  alignment: Alignment.center,
-                  child: CircularProgressIndicator(),
-                ),
-              );
-            }
-            throw ('Error - FutureBuilder in create_trips.dart');
-          },
-        ),
-      );
-    } else {
-      return Scaffold(
-        backgroundColor: Colors.blue,
-        appBar: ScreensAppBar(
-          heading: 'User details',
-          prompt: 'Please update your details.',
-          updateHeading: 'You have changed your details.',
-          updateSubHeading: 'Press Save to confirm the changes or Ignore',
-          update: hasChanged && isComplete(),
-          updateMethod: (update) => register(update: update),
-          showAction: hasChanged,
-        ),
-        body: FutureBuilder<bool>(
-          future: _loadedOk,
-          builder: (BuildContext context, snapshot) {
-            if (snapshot.hasError) {
-              debugPrint('Snapshot error: ${snapshot.error}');
-            } else if (snapshot.hasData) {
-              return portraitView();
-            } else {
-              return const SizedBox(
-                width: double.infinity,
-                height: double.infinity,
-                child: Align(
-                  alignment: Alignment.center,
-                  child: CircularProgressIndicator(),
-                ),
-              );
-            }
-            throw ('Error - FutureBuilder in create_trips.dart');
-          },
-        ),
+        update: _editing && hasChanged && isComplete(),
+        updateMethod: (_) => register(),
+        content: content,
       );
     }
+    return Scaffold(
+      backgroundColor: DrivesColours.current.brand,
+      appBar: ScreensAppBar(
+        heading: _editing ? 'My details' : 'Register',
+        prompt: _editing ? 'Please update your details.' : 'Join Drives.',
+        updateHeading: 'You have changed your details.',
+        updateSubHeading: 'Press Save to confirm the changes or Ignore',
+        update: _editing && hasChanged && isComplete(),
+        updateMethod: (_) => register(),
+        showAction: _editing && hasChanged && isComplete(),
+        showLeading: widget.onLogin == null,
+      ),
+      body: content,
+    );
   }
 
-  /// The web's Save - the phone's is the app bar's tick
-  Widget _saveButton() => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-        child: Align(
-          alignment: Alignment.centerRight,
-          child: FilledButton.icon(
-            icon: const Icon(Icons.save_outlined),
-            label: const Text('Save changes'),
-            onPressed: hasChanged && isComplete()
-                ? () async {
-                    String status = await register(update: true);
-                    if (!mounted) return;
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                        content: Text(status == 'Ok'
-                            ? 'Your details are saved'
-                            : status)));
-                  }
+  Widget _field(
+    String label, {
+    String initialValue = '',
+    required ValueChanged<String> onChanged,
+    TextInputType keyboardType = TextInputType.text,
+    TextCapitalization capitals = TextCapitalization.none,
+    bool readOnly = false,
+    bool password = false,
+    int? maxLength,
+    List<String>? autofill,
+    Key? key,
+  }) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: TextFormField(
+          key: key ?? ValueKey(label),
+          initialValue: initialValue,
+          readOnly: readOnly,
+          obscureText: password && !_seePassword,
+          keyboardType: keyboardType,
+          textCapitalization: capitals,
+          textInputAction: TextInputAction.next,
+          maxLength: maxLength,
+          autofillHints: readOnly ? null : autofill,
+          style: formTextStyle,
+          decoration: formDecoration(
+            label,
+            suffixIcon: password
+                ? IconButton(
+                    icon: Icon(
+                        _seePassword ? Icons.visibility_off : Icons.visibility),
+                    tooltip: _seePassword ? 'Hide passwords' : 'Show passwords',
+                    onPressed: () =>
+                        setState(() => _seePassword = !_seePassword),
+                  )
                 : null,
           ),
+          onChanged: onChanged,
         ),
       );
 
-  Widget portraitView({bool scrolls = true}) {
-    Color textColour = kIsWeb ? Colors.black : Colors.white;
-    Widget form = Form(
-      key: _formKey,
-      autovalidateMode: AutovalidateMode.onUnfocus,
-      child: Column(
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
-            child: Row(
-              children: [
-                Expanded(
-                  flex: 5,
-                  child: TextFormField(
-                      autofocus: true,
-                      decoration: InputDecoration(
-                          border: OutlineInputBorder(),
-                          hintText: 'Enter your forename',
-                          hintStyle: hintStyle(context: context),
-                          labelText: 'Forename',
-                          labelStyle: labelStyle(context: context)),
-                      textInputAction: TextInputAction.next,
-                      textCapitalization: TextCapitalization.words,
-                      textAlign: TextAlign.left,
-                      initialValue: Setup().user.forename.toString(),
-                      style: textStyle(context: context, color: textColour),
-                      onChanged: (text) {
-                        Setup().user.forename = text;
-                        hasChanged = true;
-                        if (isComplete() != complete) {
-                          setState(() => complete = !complete);
-                        }
-                      },
-                      validator: (val) {
-                        if (val == null || val.isEmpty) {
-                          return 'Please enter your forename';
-                        }
-                        return null;
-                      }),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 5,
-                  child: TextFormField(
-                      decoration: InputDecoration(
-                          border: OutlineInputBorder(),
-                          hintText: 'Enter surname',
-                          hintStyle: hintStyle(context: context),
-                          labelText: 'Surname',
-                          labelStyle: labelStyle(context: context)),
-                      textAlign: TextAlign.left,
-                      textInputAction: TextInputAction.next,
-                      textCapitalization: TextCapitalization.words,
-                      initialValue: Setup().user.surname.toString(),
-                      style: textStyle(context: context, color: textColour),
-                      onChanged: (text) {
-                        hasChanged = true;
-                        Setup().user.surname = text;
-                        if (isComplete() != complete) {
-                          setState(() => complete = !complete);
-                        }
-                      },
-                      validator: (val) {
-                        if (val == null || val.isEmpty) {
-                          return 'Please enter your surname';
-                        }
-                        return null;
-                      }),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-            child: TextFormField(
-                readOnly:
-                    mode != 0, //Only allow emails to be altered if new user
-                keyboardType: TextInputType.emailAddress,
-                decoration: InputDecoration(
-                    border: OutlineInputBorder(),
-                    hintText: 'Enter your email address',
-                    hintStyle: hintStyle(context: context),
-                    labelText: 'Email address',
-                    labelStyle: labelStyle(context: context)),
-                textInputAction: TextInputAction.next,
-                textAlign: TextAlign.left,
-                initialValue: Setup().user.email.toString(),
-                style: textStyle(context: context, color: textColour),
-                onChanged: (text) {
-                  hasChanged = true;
-                  Setup().user.email = text;
-                  if (isComplete() != complete) {
-                    setState(() => complete = !complete);
-                  }
-                },
-                validator: (val) {
-                  if (val == null || val.isEmpty) {
-                    return 'Please enter your email address';
-                  }
-                  return null;
-                }),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-            child: TextFormField(
-                keyboardType: TextInputType.phone,
-                decoration: InputDecoration(
-                    border: OutlineInputBorder(),
-                    hintText: 'Enter your phone number',
-                    hintStyle: hintStyle(context: context),
-                    labelText: 'Phone number',
-                    labelStyle: labelStyle(context: context)),
-                textInputAction: TextInputAction.next,
-                textAlign: TextAlign.left,
-                initialValue: Setup().user.phone.toString(),
-                style: textStyle(context: context, color: textColour),
-                onChanged: (text) {
-                  hasChanged = true;
-                  Setup().user.phone = text;
-                  if (isComplete() != complete) {
-                    setState(() => complete = !complete);
-                  }
-                },
-                validator: (val) {
-                  if (val == null || val.isEmpty) {
-                    return 'Please enter your phone number';
-                  }
-                  return null;
-                }),
-          ),
-          if (mode == 0) ...[
-            //(new User)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    flex: 2,
-                    child: Column(
-                      children: [
-                        TextFormField(
-                            decoration: InputDecoration(
-                                border: OutlineInputBorder(),
-                                hintText: 'Enter your password',
-                                hintStyle: hintStyle(context: context),
-                                labelText: 'Password',
-                                labelStyle: labelStyle(context: context)),
-                            textAlign: TextAlign.left,
-                            keyboardType: TextInputType.visiblePassword,
-                            textInputAction: TextInputAction.done,
-                            initialValue: Setup().user.password.toString(),
-                            style:
-                                textStyle(context: context, color: textColour),
-                            validator: (val) =>
-                                Setup().user.newPassword.length < 8 &&
-                                        isComplete()
-                                    ? 'Minimum password length is 8'
-                                    : null,
-                            onChanged: (text) {
-                              hasChanged = true;
-                              Setup().user.newPassword = text;
-                              if (isComplete() != complete) {
-                                setState(() => complete = !complete);
-                              }
-                            }),
-                        SizedBox(height: 3),
-                        Align(
-                          alignment: Alignment.topRight,
-                          child: Text(
-                              isComplete()
-                                  ? ' '
-                                  : 'Minimum 8 caracters required',
-                              style: TextStyle(fontSize: 13),
-                              textAlign: TextAlign.end),
-                        ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(width: 10),
-                  Expanded(
-                    flex: 2,
-                    child: TextFormField(
-                      decoration: InputDecoration(
-                          border: OutlineInputBorder(),
-                          hintText: 'Validation code',
-                          hintStyle: hintStyle(context: context),
-                          labelText: 'Emailed code',
-                          labelStyle: labelStyle(context: context)),
-                      textAlign: TextAlign.left,
-                      maxLength: 6,
-                      keyboardType: TextInputType.number,
-                      textInputAction: TextInputAction.next,
-                      initialValue: '',
-                      style: textStyle(context: context, color: textColour),
-                      validator: (val) =>
-                          Setup().user.password.length < 6 && isComplete()
-                              ? 'Six digits needed'
-                              : null,
-                      onChanged: (text) {
-                        hasChanged = true;
-                        Setup().user.password = text;
-                        if (isComplete() != complete) {
-                          setState(() => complete = !complete);
-                        }
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
+  Widget _note(String text, {Color? color}) => Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Text(text,
+            style: TextStyle(
+                fontSize: 16, color: color ?? DrivesColours.current.ink)),
+      );
 
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
-              child: Row(
-                children: [
-                  Expanded(
-                    flex: 2,
-                    child: ActionChip(
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20)),
-                      onPressed: isComplete()
-                          ? () async {
-                              String status = await register(update: true);
-                              if (status == 'Ok' && mounted) {
-                                Navigator.pop(context);
-                              } else {
-                                DialogOkCancel(
-                                  id: 1,
-                                  title: 'Error',
-                                  body: status,
-                                  onConfirm: (_) {},
-                                );
-                              }
-                            }
-                          : null,
-                      backgroundColor: Colors.blue,
-                      disabledColor: Colors.grey,
-                      avatar: Icon(
-                        Icons.refresh,
-                        color: Colors.white,
-                      ),
-                      label: Text('Register now',
-                          style: TextStyle(fontSize: 18, color: Colors.white)),
-                    ),
-                  ),
-                  SizedBox(width: 20),
-                  Expanded(
-                    flex: 2,
-                    child: ActionChip(
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(20)),
-                      onPressed: () => postValidateUser(user: Setup().user),
-                      backgroundColor: Colors.blue,
-                      avatar: Icon(
-                        Icons.refresh,
-                        color: Colors.white,
-                      ),
-                      label: Text('Resend code',
-                          style: TextStyle(fontSize: 18, color: Colors.white)),
-                    ),
-                  ),
-                ],
-              ),
-            )
-          ], // mode == 0
-
-          if (mode == 1) ...[
-            //(Update user details)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-              child: Row(children: [
-                Expanded(
-                  flex: 2,
-                  child: TextFormField(
-                    readOnly: true,
-                    obscureText: true, // it was shown as plain text
-                    decoration: InputDecoration(
-                        border: OutlineInputBorder(),
-                        hintText: '',
-                        labelText: 'Current Password',
-                        labelStyle: labelStyle(context: context)),
-                    textAlign: TextAlign.left,
-                    keyboardType: TextInputType.visiblePassword,
-                    textInputAction: TextInputAction.next,
-                    initialValue: Setup().user.password.toString(),
-                    onChanged: (text) => Setup().user.newPassword = text,
-                    style: textStyle(context: context, color: textColour),
-                  ),
-                ),
-                SizedBox(width: 10),
-                Expanded(
-                  flex: 2,
-                  child: TextFormField(
-                    readOnly: false,
-                    obscureText: true,
-                    decoration: InputDecoration(
-                      border: OutlineInputBorder(),
-                      hintText: '',
-                      hintStyle: hintStyle(context: context),
-                      labelText: 'New Password',
-                      labelStyle: labelStyle(context: context),
-                    ),
-                    textAlign: TextAlign.left,
-                    keyboardType: TextInputType.visiblePassword,
-                    textInputAction: TextInputAction.next,
-                    initialValue: Setup().user.newPassword.toString(),
-                    onChanged: (text) => Setup().user.newPassword = text,
-                    style: textStyle(context: context, color: textColour),
-                  ),
-                ),
-              ]),
-            ),
-          ],
-          if (carData) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-              child: DropdownButtonFormField<String>(
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  labelText: 'Car Manufacturer',
-                ),
-                initialValue: manufacturers[0],
-                items: manufacturers
-                    .map(
-                      (item) => DropdownMenuItem<String>(
-                        value: item,
-                        child: Text(item,
-                            style: Theme.of(context).textTheme.bodyMedium!),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (item) => setState(() =>
-                    manufacturer = manufacturers.indexOf(item.toString())),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
-              child: DropdownButtonFormField<String>(
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  labelText: 'Car Model',
-                ),
-                items: models
-                    .map((item) => DropdownMenuItem<String>(
-                          value: item,
-                          child: Text(item,
-                              style: Theme.of(context).textTheme.bodyMedium!),
-                        ))
-                    .toList(),
-                onChanged: (item) =>
-                    setState(() => model = models.indexOf(item.toString())),
-              ),
-            )
-          ],
-          if (!isComplete())
-            Align(
-              alignment: Alignment.bottomLeft,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 0, 12),
-                child: Text('Please fill in ALL the boxes above:',
-                    style:
-                        TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-              ),
-            ),
+  Widget _form() {
+    final user = Setup().user;
+    final String missing = _missing();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!_editing)
+          _note(_waitingForEmail
+              ? 'Start with the email address you used to join the beta.'
+              : _beta
+                  ? 'Your email address was confirmed when you joined the '
+                      'beta - just fill in your details and choose a password.'
+                  : 'We email a six digit code to your address, to check it is '
+                      'yours. Please check your spam folder too.'),
+        _field('Email address',
+            initialValue: user.email,
+            readOnly: _editing,
+            keyboardType: TextInputType.emailAddress,
+            autofill: const [AutofillHints.email], onChanged: (text) {
+          _changed(() {
+            user.email = text.trim().toLowerCase();
+            _beta = false;
+            _checked = false;
+          });
+          _lookUp(user.email);
+        }),
+        _field('Forename',
+            initialValue: user.forename,
+            capitals: TextCapitalization.words,
+            autofill: const [AutofillHints.givenName],
+            onChanged: (text) => _changed(() => user.forename = text)),
+        _field('Surname',
+            initialValue: user.surname,
+            capitals: TextCapitalization.words,
+            autofill: const [AutofillHints.familyName],
+            onChanged: (text) => _changed(() => user.surname = text)),
+        _field('Phone number',
+            initialValue: user.phone,
+            keyboardType: TextInputType.phone,
+            autofill: const [AutofillHints.telephoneNumber],
+            onChanged: (text) => _changed(() => user.phone = text)),
+        if (!_editing && !_beta && !_waitingForEmail) ...[
+          _field('Code from the email',
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              autofill: const [AutofillHints.oneTimeCode],
+              onChanged: (text) => _changed(() => _code = text.trim())),
           Align(
-            alignment: Alignment.bottomLeft,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 0, 0),
-              child: Text(descriptions[mode],
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              icon: const Icon(Icons.mail_outline),
+              label: const Text('Email me a code'),
+              onPressed: _sendCode,
             ),
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (_editing && _savedPassword.isEmpty)
+          _field('Current password',
+              password: true,
+              onChanged: (text) => _changed(() => _currentPassword = text)),
+        if (_editing) _note('To keep your password, leave these two empty.'),
+        _field(_editing ? 'New password' : 'Password - 8 characters or more',
+            password: true,
+            autofill: const [AutofillHints.newPassword],
+            onChanged: (text) => _changed(() => _newPassword = text)),
+        _field('Type the password again',
+            password: true,
+            autofill: const [AutofillHints.newPassword],
+            onChanged: (text) => _changed(() => _retyped = text)),
+        if (_message.isNotEmpty) _note(_message, color: Colors.red.shade800),
+        if (_message.isEmpty && missing.isNotEmpty) _note(missing),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(52),
+              textStyle: const TextStyle(fontSize: 20)),
+          icon: Icon(_editing ? Icons.save_outlined : Icons.person_add_alt),
+          label: Text(_busy
+              ? 'Please wait...'
+              : _editing
+                  ? 'Save changes'
+                  : 'Register now'),
+          onPressed: !_busy && missing.isEmpty && (!_editing || hasChanged)
+              ? register
+              : null,
+        ),
+        if (widget.onLogin != null) ...[
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: _busy ? null : widget.onLogin,
+            child: const Text('Already registered? Log in',
+                style: TextStyle(fontSize: 18)),
           ),
         ],
-      ),
+      ],
     );
-    return scrolls ? SingleChildScrollView(child: form) : form;
-  }
-
-  bool isComplete() {
-    return Setup().user.forename.isNotEmpty &&
-        Setup().user.surname.isNotEmpty &&
-        Setup().user.email.isNotEmpty &&
-        Setup().user.phone.isNotEmpty &&
-        ((Setup().user.password.length > 7 && savedPassword.isNotEmpty) ||
-            (Setup().user.password.length == 6 && savedPassword.isEmpty));
-  }
-
-  Future<String> register({bool update = false}) async {
-    String response = 'Error';
-    if (update) {
-      Map<String, dynamic> status =
-          await postUser(user: Setup().user, register: true);
-
-      switch (status['code']) {
-        case 201:
-          if (Setup().user.password.isNotEmpty &&
-              Setup().user.newPassword.isNotEmpty) {
-            Setup().user.password = Setup().user.newPassword;
-            Setup().user.newPassword = '';
-          }
-          saveUserLocally(Setup().user);
-          Setup().save();
-          response = 'Ok';
-          // registered, or their details changed - AI assist, if they
-          // haven't got it
-          Future.delayed(const Duration(milliseconds: 500), offerAiAssist);
-          break;
-
-        case 400:
-          response = 'Submitted data error - please check all boxes';
-          break;
-
-        case 401: // unauthorised
-          response = 'Password is incorrect';
-          break;
-
-        case 404: // Not found
-          response =
-              'Validation code is incorrect - please check for latest email';
-          break;
-
-        default:
-          response = 'Failed to save user - check Internet connection';
-          break;
-      }
-    }
-    // Navigator.pop(context); 406 Notacceptable 409 conflict
-    setState(() => hasChanged = false);
-    return response;
   }
 }

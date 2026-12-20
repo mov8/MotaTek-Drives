@@ -13,7 +13,7 @@ import '/services/services.dart';
 import '/models/other_models.dart';
 import '/classes/classes.dart' hide distanceBetween;
 import 'package:flutter/material.dart' hide Route;
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:maplibre_gl/maplibre_gl.dart';
 
 String colorToHex(Color color) {
@@ -165,6 +165,15 @@ class CurrentTripItem extends MyTripItem {
   /// drawn in the AI colour, with the planner's other finds around it
   bool aiSuggestion = false;
 
+  /// Editing a route: where Great road start was tapped, until Great road end
+  Point? greatRoadFrom;
+
+  /// Editing: the crosshair is on the route - MapService().getWaypointState()
+  bool overRoute = false;
+
+  /// Tracking: where the great road ended, while its memo is recorded
+  Point? greatRoadStopAt;
+
   /// The trip as it was when last saved or loaded - see markSaved()
   String _savedSnapshot = '';
 
@@ -228,6 +237,17 @@ class CurrentTripItem extends MyTripItem {
       // Deleted - undo mustn't bring it back without its media
       for (List<Waypoint> entry in backBuffer) {
         _historyDescriptions[entry]?.remove(poi);
+        _historyMarked[entry]
+            ?.removeWhere((g) => g.pointOfInterestUri == poi.uuid);
+      }
+      // A great road marked on the route (or while tracking) goes with its
+      // description - one made by waypoints stays, as they do
+      List<Route> marked = _markedGreatRoads
+          .where((g) => g.pointOfInterestUri == poi.uuid)
+          .toList();
+      if (marked.isNotEmpty) {
+        goodRoads.removeWhere(marked.contains);
+        refreshMap();
       }
     }
     await _discardMedia(mediaOf(poi));
@@ -462,9 +482,24 @@ class CurrentTripItem extends MyTripItem {
     _instance = null;
   }
 
+  /// A saved trip loaded, or being followed: its details and points of
+  /// interest are only read, until Edit route
+  bool get readOnly => const [
+        TripState.loaded,
+        TripState.following,
+        TripState.stoppedFollowing,
+      ].contains(tripState);
+
+  /// The trip's name, for the app bar while it's on Explore - or ''
+  String get barTitle =>
+      NavigationService().page == 2 && tripState != TripState.none
+          ? title.trim()
+          : '';
+
   void fromMyTripItem({required MyTripItem myTripItem}) async {
     title = myTripItem.title;
     subTitle = myTripItem.subTitle;
+    distance = myTripItem.distance;
     author = myTripItem.author;
     authorUri = myTripItem.authorUri;
     images = myTripItem.images;
@@ -486,6 +521,10 @@ class CurrentTripItem extends MyTripItem {
 
   @override
   void clearAll({TripState newTripState = TripState.clearing}) async {
+    // a group drive's over with its trip - its cars stayed on the map
+    if (groupDriveId.isNotEmpty || followers.isNotEmpty) {
+      GroupDriveService().stop();
+    }
     // Descriptions only kept for redo go with the history - first, while
     // _savedMedia still protects any the saved trip uses
     _ditchDescriptions(backBuffer, const []);
@@ -496,12 +535,24 @@ class CurrentTripItem extends MyTripItem {
     _savedMedia = {};
     _pendingMediaDeletes.clear();
     id = -1;
+    // Who the trip is: a new one kept the last one's uri, and was saved over it
+    uri = '';
+    added = '';
+    publishedUri = '';
+    published = false;
+    author = '';
+    authorUri = '';
+    score = '';
+    scored = 0;
+    downloads = 0;
+    mapImage = null;
     imageUrls = "";
     driveUri = '';
     title = '';
     subTitle = '';
     body = '';
     images = '';
+    distance = 0;
     // New lists rather than clear() - after a trip is loaded these are the
     // My Trips item's own lists, and clear() would empty that too
     backBuffer = [];
@@ -518,6 +569,11 @@ class CurrentTripItem extends MyTripItem {
     isSaved = false;
     isGoodRoad = false;
     aiSuggestion = false;
+    greatRoadFrom = null;
+    greatRoadStopAt = null;
+    overRoute = false;
+    PlannerService().saving = null; // a save waiting for the details
+    PlannerService().saveProblem = '';
     appState = AppState.createTrip;
     nearestWaypoints = Point(0, 0);
     mapUpdates = MapUpdates.updateAll;
@@ -538,7 +594,7 @@ class CurrentTripItem extends MyTripItem {
   // Replays the route as positions instead of the GPS, to test following,
   // turn-by-turn and group drives: --dart-define=DRIVES_REPLAY=true
   bool debugging = const bool.fromEnvironment('DRIVES_REPLAY');
-  final String debuggingRoute = ''; // <-- Route name to follow
+  final String debuggingRoute = ''; //'Debug'; // <-- Route name to follow
 
   /// load() method to hydrate the CurrentTripItem object with data from the
   /// api or the local SQLite database
@@ -694,6 +750,8 @@ class CurrentTripItem extends MyTripItem {
   List<Widget> getActions({
     required BuildContext context,
     Function(bool)? onUpdate,
+    Color colour = Colors.white, // the web's bar is white
+    Color unavailable = Colors.grey,
   }) {
     List<Widget> actions = [];
     if ([TripState.editing, TripState.manual].contains(tripState)) {
@@ -710,7 +768,7 @@ class CurrentTripItem extends MyTripItem {
               },
               icon: Icon(
                 Icons.undo_outlined,
-                color: canUndo ? Colors.white : Colors.grey,
+                color: canUndo ? colour : unavailable,
               ),
             ),
           ),
@@ -728,7 +786,7 @@ class CurrentTripItem extends MyTripItem {
               },
               icon: Icon(
                 Icons.redo_outlined,
-                color: canRedo ? Colors.white : Colors.grey,
+                color: canRedo ? colour : unavailable,
               ),
             ),
           ),
@@ -863,6 +921,83 @@ class CurrentTripItem extends MyTripItem {
     mapUpdates = MapUpdates.updateAll;
     await MapService().updateMapGeoJson(mapUpdates: mapUpdates);
     MapService().createTripStackController?.refresh();
+  }
+
+  /// Auto-route's suggestion with another of its places to stop: [to] in
+  /// place of the stop at [from] named [fromName], or added if [from] is
+  /// null - or with [to] null, the stop at [from] taken out. The route goes
+  /// through it (or no longer does), and undo starts again from here.
+  /// False, with nothing changed, if the router couldn't.
+  Future<bool> changeStop(
+      {Point? from, String fromName = '', PointOfInterest? to}) async {
+    bool done = false;
+    await _routeChange(() async {
+      if (routes.isEmpty || routes.last.waypoints.length < 2) return;
+      List<Waypoint> before = routes.last.waypoints;
+      List<Waypoint> waypoints = [
+        for (Waypoint w in before) Waypoint.clone(waypoint: w)
+      ];
+      // where the route goes through the old stop - not its start or end
+      List<int> at = [
+        if (from != null)
+          for (int i = 1; i < waypoints.length - 1; i++)
+            if (Geolocator.distanceBetween(
+                    waypoints[i].point.y.toDouble(),
+                    waypoints[i].point.x.toDouble(),
+                    from.y.toDouble(),
+                    from.x.toDouble()) <
+                100)
+              i
+      ];
+      if (to == null) {
+        for (int i in at.reversed) {
+          waypoints.removeAt(i);
+        }
+      } else {
+        if (at.isEmpty) {
+          int leg = insertionLeg(
+              waypoints: waypoints, line: routes.last.lines, target: to.point);
+          waypoints.insert(
+              leg + 1,
+              Waypoint(
+                  point: to.point, isGoodRoad: waypoints[leg + 1].isGoodRoad));
+        }
+        for (int i in at) {
+          waypoints[i] = Waypoint(
+              point: to.point,
+              isGoodRoad: waypoints[i].isGoodRoad,
+              revisit: waypoints[i].revisit,
+              included: waypoints[i].included);
+        }
+      }
+      // a stop that wasn't a waypoint was only passed - the route stays
+      if (to != null || at.isNotEmpty) {
+        routes.last.waypoints = waypoints;
+        List<Route> rerouted =
+            await replaceRoutes(routes: routes, updateBuffer: false);
+        if (rerouted.isEmpty) {
+          routes.last.waypoints = before;
+          return;
+        }
+        routes = rerouted;
+        syncWaypointPointsOfInterest(waypoints: routes.last.waypoints);
+      }
+      int old = from == null
+          ? -1
+          : pointsOfInterest
+              .indexWhere((poi) => poi.name == fromName && poi.point == from);
+      if (to == null) {
+        if (old >= 0) pointsOfInterest.removeAt(old);
+      } else {
+        old < 0 ? pointsOfInterest.add(to) : pointsOfInterest[old] = to;
+      }
+      await syncGoodRoads();
+      loadBackBuffer();
+      markUnsaved();
+      await refreshMap();
+      done = true;
+    });
+    return done;
   }
 
   Future<void> requestEditing() async {
@@ -1149,8 +1284,73 @@ class CurrentTripItem extends MyTripItem {
       ]} descriptions ${pointsOfInterest.where((poi) => poi.type == 13).length}'
           ' history ${backBuffer.length} at $backBufferIndex');
 
+  /// The great roads that aren't made from the route's waypoints: marked on
+  /// the route (Great road start and end), recorded while tracking, or off the
+  /// route
+  List<Route> get _markedGreatRoads {
+    List<Waypoint> waypoints = routes.isEmpty ? [] : routes.last.waypoints;
+    return [
+      for (Route goodRoad in goodRoads)
+        if (!goodRoad.fromRoute &&
+            goodRoad.waypoints.isNotEmpty &&
+            !goodRoad.waypoints
+                .every((w) => waypoints.any((r) => r.point == w.point)))
+          goodRoad
+    ];
+  }
+
+  /// Great road start, on a route being edited: the stretch begins under the
+  /// crosshair
+  void startGreatRoadStretch() {
+    greatRoadFrom = tripValues.position;
+    MapService().createTripController?.update();
+  }
+
+  /// Great road end: the route's line from Great road start to the crosshair
+  /// becomes a great road, with a description to fill in - the route itself
+  /// isn't changed. False if they're at the same place, which cancels it.
+  bool endGreatRoadStretch() {
+    Point? from = greatRoadFrom;
+    greatRoadFrom = null;
+    MapService().createTripController?.update();
+    if (from == null || routes.isEmpty) return false;
+    List<List<double>> lines =
+        stretchOfLine(routes.last.lines, from, tripValues.position);
+    if (lines.isEmpty) return false;
+    String uuid = getUuid();
+    List<double> middle = lines[lines.length ~/ 2];
+    // Its ends and middle: not all route waypoints, so syncGoodRoads() keeps
+    // it as it is rather than making it again from the route
+    goodRoads = [
+      ...goodRoads.where((g) => g.waypoints.isNotEmpty),
+      Route(
+          lines: lines,
+          colour: Setup().goodRouteColourHex(),
+          pointOfInterestUri: uuid,
+          waypoints: [
+            for (List<double> p in [lines.first, middle, lines.last])
+              Waypoint(
+                  point: Point(p[0], p[1]),
+                  isGoodRoad: true,
+                  colour: Setup().goodRouteColourHex())
+          ])
+    ];
+    pointsOfInterest.add(PointOfInterest(
+        point: Point(middle[0], middle[1]), uuid: uuid, type: 13, name: ''));
+    tripValues.pointOfInterestIndex = pointsOfInterest.length - 1;
+    isSaved = false;
+    addToBackBuffer(); // undo takes it away
+    refreshMap();
+    return true;
+  }
+
+  /// Tracking: the user has tapped the great road button again - it ends here,
+  /// however long they take over its memo
+  void stopGreatRoad() => greatRoadStopAt = tripValues.position;
+
   void requestGreatRoad({String description = '', String sounds = ''}) {
     isGoodRoad = true;
+    greatRoadStopAt = null;
     tripValues.isEditing = tripState == TripState.editing;
     // When tracking or following a great road is recorded from positions.
     // Otherwise the waypoints added next are flagged (see syncGoodRoads()).
@@ -1275,12 +1475,14 @@ class CurrentTripItem extends MyTripItem {
     } else {
       await MapService().controller!.updateMyLocationTrackingMode(
           MyLocationTrackingMode.none); // PositionService moves the camera
-      await MapService().controller!.animateCamera(CameraUpdate.zoomTo(12.1));
-      await MapService().controller!.animateCamera(
-            CameraUpdate.newLatLng(
+      // One move, not animated: on the web a second move, or the first
+      // position of the drive, stopped the zoom part way
+      await MapService().controller!.moveCamera(
+            CameraUpdate.newLatLngZoom(
               LatLng(routes.first.lines.first[1], routes.first.lines.first[0]),
+              12.1,
             ),
-          ); //cameraPosition.target[0] = LatLng()
+          );
       tripValues.startFollowing();
       MapService().createTripController!.update();
     }
@@ -1323,6 +1525,7 @@ class CurrentTripItem extends MyTripItem {
         Waypoint.clone(waypoint: waypoint)
     ];
     _historyDescriptions[entry] = _descriptions;
+    _historyMarked[entry] = _markedGreatRoads;
     backBuffer = [entry];
     backBufferIndex = 0;
     MapService().webAppBarController?.update();
@@ -1431,6 +1634,165 @@ class CurrentTripItem extends MyTripItem {
     pointsOfInterest.last.name = 'End';
   }
 
+  /// Where a published great road's [line] goes in the route, and which way
+  /// round. Editing, it's as for a new waypoint: before the start, after the
+  /// end, or between the two anchor waypoints its middle is nearest. Else
+  /// it's added after the last waypoint. Either way round, whichever joins
+  /// up with the least distance. [at] is the index its first waypoint takes.
+  ({int at, List<List<double>> line}) roadPlacement(List<List<double>> line) {
+    final List<Waypoint> waypoints =
+        routes.isEmpty ? [] : routes.last.waypoints;
+    int at = waypoints.length;
+    if (tripState == TripState.editing && waypoints.length > 1) {
+      final Point middle =
+          Point(line[line.length ~/ 2][0], line[line.length ~/ 2][1]);
+      final ends = beyondEnds(
+          waypoints: waypoints, line: routes.last.lines, target: middle);
+      if (ends.start && !ends.end) {
+        at = 0;
+      } else if (!(ends.end && !ends.start)) {
+        at = insertionLeg(
+                waypoints: waypoints, line: routes.last.lines, target: middle) +
+            1;
+      }
+    }
+    double apart(Point point, List<double> end) => Geolocator.distanceBetween(
+        point.y.toDouble(), point.x.toDouble(), end[1], end[0]);
+    double joining(List<List<double>> road) =>
+        (at > 0 ? apart(waypoints[at - 1].point, road.first) : 0) +
+        (at < waypoints.length ? apart(waypoints[at].point, road.last) : 0);
+    final List<List<double>> reversed = line.reversed.toList();
+    return (at: at, line: joining(reversed) < joining(line) ? reversed : line);
+  }
+
+  /// What Include will do with a great road, to say before they choose
+  String roadPlacementNote(List<List<double>> line) {
+    final List<Waypoint> waypoints =
+        routes.isEmpty ? [] : routes.last.waypoints;
+    if (line.length < 2 || waypoints.isEmpty) return '';
+    final int at = roadPlacement(line).at;
+    if (at == 0) return 'It goes before the start of your route.';
+    if (at == waypoints.length) {
+      return 'It goes on the end of your route.';
+    }
+    return 'It goes between waypoints ${markerNumber(waypoints, at - 1)} and '
+        '${markerNumber(waypoints, at)}.';
+  }
+
+  /// Explore: a published point of interest or great road ([place], the
+  /// shield's properties) joins the trip being planned. A point of interest
+  /// ([at]) is only added to the trip's - it needn't be on the route, there
+  /// may be a walk to it. A great road ([line]) is routed along, as waypoints
+  /// flagged great road (see roadPlacement()), with its description. Null
+  /// when done, or why not.
+  Future<String?> includePublished(
+      {required Map place,
+      required Point at,
+      required List<List<double>> line}) async {
+    const List<TripState> planning = [
+      TripState.none,
+      TripState.clearing,
+      TripState.manualStart,
+      TripState.manual,
+      TripState.editing
+    ];
+    if (!planning.contains(tripState)) {
+      return 'Choose Edit route first - this trip is loaded, or being driven.';
+    }
+    final bool road = place['kind'] == 'road';
+    if (road ? line.length < 2 : at.x == 0 && at.y == 0) {
+      return "Sorry, that place couldn't be found on the map.";
+    }
+    if (_changingRoute) return 'Please wait - the route is being worked out.';
+    if ([TripState.none, TripState.clearing].contains(tripState)) {
+      await requestAddManually();
+    }
+    _changingRoute = true;
+    try {
+      tripState =
+          tripState == TripState.manualStart ? TripState.manual : tripState;
+      final String name = '${place['name'] ?? ''}';
+      final String description = '${place['description'] ?? ''}';
+      if (!road) {
+        pointsOfInterest.add(PointOfInterest(
+            point: at,
+            type: int.tryParse('${place['type']}') ?? 0,
+            name: name,
+            description: description));
+        isSaved = false;
+        await refreshMap();
+      } else {
+        await _includeRoad(line, name, description);
+      }
+      MapService().createTripController?.update();
+      return null;
+    } catch (e) {
+      developer.log('includePublished(): ${e.toString()}', name: 'error');
+      return "Sorry, that couldn't be included.";
+    } finally {
+      _changingRoute = false;
+      _logRoute('included');
+    }
+  }
+
+  /// One change, routed and undone once
+  Future<void> _includeRoad(
+      List<List<double>> line, String name, String description) async {
+    routes = routes.isEmpty ? [Route(waypoints: [])] : routes;
+    final placed = roadPlacement(line);
+    // Its two ends: the router joins them, and the user adds a waypoint if
+    // it goes another way. A road that ends where it starts needs two more.
+    Point along(int third) {
+      final List<double> p = placed.line[(placed.line.length - 1) * third ~/ 3];
+      return Point(p[0], p[1]);
+    }
+
+    final bool loop = Geolocator.distanceBetween(placed.line.first[1],
+            placed.line.first[0], placed.line.last[1], placed.line.last[0]) <
+        300;
+    final List<Point> points = [
+      along(0),
+      if (loop) ...[along(1), along(2)],
+      along(3)
+    ];
+    routes.last.waypoints.insertAll(placed.at, [
+      for (int i = 0; i < points.length; i++)
+        // (the leg arriving at the first isn't the great road)
+        Waypoint(point: points[i], isGoodRoad: i > 0, included: true)
+    ]);
+    syncWaypointPointsOfInterest(waypoints: routes.last.waypoints);
+    final PointOfInterest about = PointOfInterest(
+        point: points.first, type: 13, name: name, description: description);
+    pointsOfInterest.add(about);
+    await _routeAgain();
+    // its shield goes half way along, once the road is routed
+    final Route? road =
+        goodRoads.where((g) => g.pointOfInterestUri == about.uuid).firstOrNull;
+    if (road != null && road.lines.length > 2) {
+      final List<double> half = road.lines[road.lines.length ~/ 2];
+      about.point = Point(half[0], half[1]);
+      await refreshMap(change: MapUpdates.pointsOfInterest);
+    }
+  }
+
+  /// After waypoints have been put in or taken out
+  Future<void> _routeAgain() async {
+    if (routes.last.waypoints.length > 1) {
+      // Keep the waypoints if the router fails rather than losing the trip
+      final List<Route> rerouted =
+          await replaceRoutes(routes: routes, updateBuffer: false);
+      if (rerouted.isNotEmpty) routes = rerouted;
+    } else {
+      routes.last.lines = [];
+      maneuvers.clear();
+      distance = 0;
+    }
+    await syncGoodRoads();
+    addToBackBuffer();
+    isSaved = false;
+    await refreshMap();
+  }
+
   /// addWaypoint() adds a new waypoint under the crosshairs - at the end, or
   /// at the start when atStart (Extend start), or after the selected waypoint
   /// when waypointState is insert. bothEnds (Extend both ends) puts it at the
@@ -1474,7 +1836,12 @@ class CurrentTripItem extends MyTripItem {
       Waypoint waypoint = Waypoint(
           point: point,
           revisit: revisit,
-          isGoodRoad: isGoodRoad && tripState != TripState.tracking);
+          isGoodRoad: (isGoodRoad && tripState != TripState.tracking) ||
+              // put inside a great road, it's part of it - the road isn't
+              // cut short by steering the router along it
+              (insertAt > 0 &&
+                  insertAt < routes.last.waypoints.length &&
+                  routes.last.waypoints[insertAt].isGoodRoad));
       // Set the mapUpdates flag
       routes.last.waypoints.insert(insertAt, waypoint);
       if (bothEnds) {
@@ -1523,6 +1890,7 @@ class CurrentTripItem extends MyTripItem {
       // (A loaded trip starts from its saved waypoints - loadBackBuffer())
       List<Waypoint> start = [];
       _historyDescriptions[start] = [];
+      _historyMarked[start] = [];
       backBuffer.add(start);
     }
     List<Waypoint> waypoints = [];
@@ -1532,6 +1900,7 @@ class CurrentTripItem extends MyTripItem {
               i])); // Waypoint.fromMap(map: route.waypoints[i].toMap()));
     }
     _historyDescriptions[waypoints] = _descriptions;
+    _historyMarked[waypoints] = _markedGreatRoads;
     backBuffer.insert(0, waypoints);
     backBufferIndex = 0;
     MapService().webAppBarController?.update();
@@ -1543,6 +1912,9 @@ class CurrentTripItem extends MyTripItem {
   /// redo brings it back. Keyed on the entry, so it can't get out of step.
   final Expando<List<PointOfInterest>> _historyDescriptions = Expando();
 
+  /// The marked great roads (_markedGreatRoads) at each history entry
+  final Expando<List<Route>> _historyMarked = Expando();
+
   List<PointOfInterest> get _descriptions =>
       pointsOfInterest.where((poi) => poi.type == 13).toList();
 
@@ -1551,6 +1923,7 @@ class CurrentTripItem extends MyTripItem {
   void _recordDescriptions() {
     if (backBufferIndex >= 0 && backBufferIndex < backBuffer.length) {
       _historyDescriptions[backBuffer[backBufferIndex]] = _descriptions;
+      _historyMarked[backBuffer[backBufferIndex]] = _markedGreatRoads;
     }
   }
 
@@ -1595,6 +1968,18 @@ class CurrentTripItem extends MyTripItem {
     if (routes.isEmpty) {
       routes = [Route()];
     }
+    // Only a change of waypoints needs the router - marking a great road
+    // doesn't, and routing a tracked trip again would lose its line
+    String places(List<Waypoint> list) => [
+          for (Waypoint w in list) '${w.point}${w.revisit}${w.isGoodRoad}'
+        ].join();
+    bool moved = places(routes.last.waypoints) != places(backBuffer[index]);
+    List<Route>? marked = _historyMarked[backBuffer[index]];
+    if (marked != null) {
+      List<Route> now = _markedGreatRoads;
+      goodRoads = [...goodRoads.where((g) => !now.contains(g)), ...marked];
+    }
+    greatRoadFrom = null;
     routes.last.waypoints = [
       for (Waypoint waypoint in backBuffer[index])
         Waypoint.clone(waypoint: waypoint)
@@ -1608,7 +1993,9 @@ class CurrentTripItem extends MyTripItem {
         ..addAll(descriptions);
     }
     syncWaypointPointsOfInterest(waypoints: routes.last.waypoints);
-    if (routes.last.waypoints.length > 1) {
+    if (!moved) {
+      // the route stands
+    } else if (routes.last.waypoints.length > 1) {
       List<Route> rerouted =
           await replaceRoutes(routes: routes, updateBuffer: false);
       if (rerouted.isNotEmpty) {
@@ -1644,7 +2031,29 @@ class CurrentTripItem extends MyTripItem {
         index >= routes[routeIndex].waypoints.length) {
       return;
     }
+    // each great road's description, and the waypoints its stretch arrives at
+    final Map<String, Set<Point>> described = {
+      for (Route road in goodRoads)
+        if (road.pointOfInterestUri.isNotEmpty &&
+            (road.fromRoute ||
+                road.waypoints.every((w) => routes[routeIndex]
+                    .waypoints
+                    .any((r) => r.point == w.point))))
+          road.pointOfInterestUri: {
+            for (Waypoint w in road.waypoints.skip(1)) w.point
+          }
+    };
     Waypoint removed = routes[routeIndex].waypoints.removeAt(index);
+    // Without an included road's first waypoint its next is where it starts -
+    // else the way there from the waypoint before would become great road
+    if (removed.included &&
+        !removed.isGoodRoad &&
+        index < routes[routeIndex].waypoints.length &&
+        routes[routeIndex].waypoints[index].isGoodRoad) {
+      final Waypoint next = routes[routeIndex].waypoints[index];
+      routes[routeIndex].waypoints[index] = Waypoint(
+          point: next.point, revisit: next.revisit, included: next.included);
+    }
     if (!removed.revisit) {
       // Its revisits have no markers, so they'd be left invisible but routed
       routes[routeIndex]
@@ -1668,6 +2077,16 @@ class CurrentTripItem extends MyTripItem {
     // The removed waypoint was under the crosshair - onIdle will recalculate
     waypointIndex = -1;
     waypointState = WaypointState.none;
+    // (before the sync, which would give one to a road beside it - and undo
+    // brings it back with the waypoint)
+    final List<Waypoint> left = routes[min(routeIndex, routes.length - 1)]
+        .waypoints
+        .where((w) => w.isGoodRoad)
+        .toList();
+    pointsOfInterest.removeWhere((poi) =>
+        poi.type == 13 &&
+        described.containsKey(poi.uuid) &&
+        !left.any((w) => described[poi.uuid]!.contains(w.point)));
     await syncGoodRoads();
     addToBackBuffer(route: routes[min(routeIndex, routes.length - 1)]);
     mapUpdates = _routeMapUpdates;
@@ -1814,6 +2233,9 @@ class CurrentTripItem extends MyTripItem {
     bool revisit = false,
   }) async {
     routes ??= <Route>[];
+    // The trip's own route, not great roads off it - only it has the trip's
+    // mileage and steps (in great road mode too)
+    final bool ownRoute = identical(routes, this.routes);
     if (routes.isNotEmpty) {
       routeIndex = routeIndex == -1 ? routes.length - 1 : routeIndex;
       updateBackBuffer(waypoints: routes[routeIndex].waypoints);
@@ -1833,8 +2255,8 @@ class CurrentTripItem extends MyTripItem {
           addPoints: true,
           goodRoad: isGoodRoad,
         );
-        distance = routeData.distance;
         if (routeData.message == 'OK') {
+          if (ownRoute) distance = routeData.distance;
           List<Maneuver> newManeuvers = [];
           int wps = 0;
           routes = routeData.routes;
@@ -1879,7 +2301,7 @@ class CurrentTripItem extends MyTripItem {
             newManeuvers.last.type = 'arrive';
             newManeuvers.last.point = end;
           }
-          maneuvers = isGoodRoad ? maneuvers : newManeuvers;
+          if (ownRoute) maneuvers = newManeuvers;
           reorderWaypoints(
             revisit: revisit,
           );
@@ -1934,7 +2356,7 @@ class CurrentTripItem extends MyTripItem {
         'added': added,
         'score': score,
         'scored': scored,
-        'distance': distance,
+        'distance': miles,
         'downloads': downloads,
         'author_uri': authorUri,
         'author': author,
@@ -2059,6 +2481,7 @@ class CurrentTripItem extends MyTripItem {
           colour: reversed[j].colour,
           point: reversed[j].point,
           revisit: reversed[j].revisit,
+          included: reversed[j].included,
           isGoodRoad: j > 0 && waypoints[n - j].isGoodRoad,
         )
     ];
@@ -2080,80 +2503,116 @@ class CurrentTripItem extends MyTripItem {
         point: waypoint.point,
         isGoodRoad: waypoint.isGoodRoad,
         revisit: revisit,
+        included: waypoint.included,
       ));
     }
     return marked;
   }
 
-  /// changeRoute
-  /// Recalculates route
-  /// aims:
-  ///   1 maintain all the maneuvers already passed
-  ///   3 rejoin the route at the nearest sensible waypoint - type arrive
-  ///     type "arrive" / "depart" are waypoints entered by the user
-
-  Future<bool> changeRoute({
+  /// Brings a driver who has left the route back to it, to carry on
+  /// following the trip. They left it at point [pointIndex] of
+  /// routes[routeIndex]. Only the way back (see findRejoin()) comes from the
+  /// router: from there the trip is as it was, as is what had been driven,
+  /// and it keeps all its waypoints. Returns the maneuver now coming up, or
+  /// null - the trip unchanged - if there's no way back to be had.
+  Future<int?> changeRoute({
     required Point position,
-    int lastManeuverIndex = 0,
     int routeIndex = 0,
     int pointIndex = 0,
   }) async {
-    List<Waypoint> waypoints = CurrentTripItem().routes[routeIndex].waypoints;
-    waypoints.clear();
-
-    for (int i = 0; i <= lastManeuverIndex; i++) {
-      waypoints.add(
-          Waypoint(point: CurrentTripItem().maneuvers[i].point, value: i + 1));
-    }
-
-    /// now add current position as a waypoint
-    waypoints
-        .add(Waypoint(point: tripValues.position, value: waypoints.length + 1));
-
-    /// Now look for closest waypoint to rejoin the route
     try {
-      double distance = 999999999999;
-      int nextManeuver = 0;
-      for (int i = lastManeuverIndex + 1; i < maneuvers.length; i++) {
-        if (maneuvers[i].type == 'arrive' || i == maneuvers.length - 1) {
-          double delta = Geolocator.distanceBetween(
-            position.y.toDouble(),
-            position.x.toDouble(),
-            maneuvers[i].point.y.toDouble(),
-            maneuvers[i].point.x.toDouble(),
-          );
-          if (delta < distance) {
-            delta = distance;
-            nextManeuver = i;
-          }
-        }
+      Rejoin? rejoin = findRejoin(
+          routes: routes,
+          position: position,
+          leftRoute: routeIndex,
+          leftPoint: pointIndex);
+      if (rejoin == null) return null;
+      RoutePlace join = rejoin.join, onward = rejoin.onward;
+      RouterData way = await getRouterData(
+          route: Route(waypoints: [
+        Waypoint(point: position),
+        Waypoint(point: join.point),
+        if (onward.point != join.point) Waypoint(point: onward.point),
+      ]));
+      if (way.message != 'OK' || way.routes.isEmpty) return null;
+
+      Route left = routes[routeIndex], rejoined = routes[onward.route];
+      int leftAt = flatIndex(routes, routeIndex, pointIndex);
+      int joinedAt = flatIndex(routes, onward.route, onward.segment);
+
+      // the way back, then the rest of the trip from there
+      List<double> end = [onward.point.x.toDouble(), onward.point.y.toDouble()];
+      List<List<double>> rest = rejoined.lines.sublist(onward.segment + 1);
+      if (rest.isNotEmpty &&
+          rest.first[0] == end[0] &&
+          rest.first[1] == end[1]) {
+        rest = rest.sublist(1);
+      }
+      Route ahead = Route(
+          lines: [...way.routes.first.lines, ...rest], colour: rejoined.colour);
+      // what had been driven stays on the map
+      Route? passed = pointIndex > 0
+          ? Route(
+              lines: left.lines.sublist(0, pointIndex + 1), colour: left.colour)
+          : null;
+
+      // the waypoints of the parts replaced - those still ahead go with the
+      // way ahead, and the rest, driven or missed, are kept behind it
+      List<Waypoint> stops = [
+        for (int r = routeIndex; r <= onward.route; r++) ...routes[r].waypoints
+      ];
+      List<int> stopPlaces = placesAlong(routes, [
+        for (Route r in routes)
+          for (Waypoint w in r.waypoints) w.point
+      ]);
+      int before =
+          [for (int r = 0; r < routeIndex; r++) ...routes[r].waypoints].length;
+      for (int i = 0; i < stops.length; i++) {
+        bool stillAhead = stopPlaces[before + i] > joinedAt;
+        (stillAhead || passed == null ? ahead : passed).waypoints.add(stops[i]);
       }
 
-      /// Complete list of waypoints to feed the router
-      for (int i = nextManeuver; i < maneuvers.length; i++) {
-        if (maneuvers[i].type == 'arrive' || i == maneuvers.length - 1) {
-          waypoints.add(
-              Waypoint(point: maneuvers[i].point, value: waypoints.length + 1));
-        }
-      }
+      List<int> turnPlaces =
+          placesAlong(routes, [for (Maneuver m in maneuvers) m.point]);
+      List<Maneuver> done = [
+        for (int i = 0; i < maneuvers.length; i++)
+          if (turnPlaces[i] <= leftAt) maneuvers[i]
+      ];
+      // the way back mustn't say it has arrived, nor set off again
+      List<Maneuver> back = [
+        for (int i = 0; i < way.maneuvers.length; i++)
+          if (way.maneuvers[i].type != 'arrive' &&
+              (i == 0 || way.maneuvers[i].type != 'depart'))
+            way.maneuvers[i]
+      ];
+      List<Maneuver> toCome = [
+        for (int i = 0; i < maneuvers.length; i++)
+          if (turnPlaces[i] > joinedAt) maneuvers[i]
+      ];
 
-      if (waypoints.length > 2) {
-        RouterData tripData = await getRouterData(route: routes.last);
-        distance = tripData.distance;
-        maneuvers = tripData.maneuvers;
-        routes = tripData.routes;
-        mapUpdates = MapUpdates.routes;
-        await MapService().controller!.setGeoJsonSource('route-data', {
+      routes = [
+        ...routes.sublist(0, routeIndex),
+        if (passed != null) passed,
+        ahead,
+        ...routes.sublist(onward.route + 1),
+      ];
+      maneuvers = [...done, ...back, ...toCome];
+      mapUpdates = MapUpdates.routes;
+      try {
+        await MapService().controller?.setGeoJsonSource('route-data', {
           "type": "FeatureCollection",
           "features": routesToGeoJson(),
         });
-        MapService().updateMapGeoJson(mapUpdates: mapUpdates);
+        await MapService().updateMapGeoJson(mapUpdates: mapUpdates);
+      } catch (e) {
+        developer.log('changeRoute() drawing: ${e.toString()}', name: 'error');
       }
+      return done.length;
     } catch (e) {
       developer.log('Error in my_trip_item.dart changeRoute() :${e.toString()}',
           name: 'error');
+      return null;
     }
-    return waypoints.length > 2;
   }
 
   bool goodRoadEnd(
@@ -2192,17 +2651,25 @@ class CurrentTripItem extends MyTripItem {
       _recordDescriptions();
       return true;
     }
-    if (tripState == TripState.tracking) {
+    Point end = greatRoadStopAt ?? tripValues.position;
+    greatRoadStopAt = null;
+    if (goodRoads.isNotEmpty) {
       goodRoads.last.waypoints.add(
-        Waypoint(
-            value: goodRoads.last.waypoints.length + 1,
-            point: tripValues.position),
+        Waypoint(value: goodRoads.last.waypoints.length + 1, point: end),
       );
+      // Following: its line is the route's, between where it started and here
+      if (tripState == TripState.following &&
+          goodRoads.last.lines.isEmpty &&
+          routes.isNotEmpty) {
+        goodRoads.last.lines = stretchOfLine(
+            routes.last.lines, goodRoads.last.waypoints.first.point, end);
+      }
     }
     isGoodRoad = false;
     isSaved = false;
     if (goodRoads.isNotEmpty &&
         goodRoads.last.waypoints.length > 1 &&
+        goodRoads.last.lines.length > 1 &&
         goodRoads.last.pointOfInterestUri.isEmpty) {
       String uuid = getUuid();
       Point point = goodRoads.last.waypoints.first.point;
@@ -2242,6 +2709,21 @@ class MyTripItem extends TripItem {
   double distance;
   double distanceAway;
   List<Route> routes;
+
+  /// The trip's length: the router's, or for one that hasn't been through it
+  /// (tracked, or saved without it), measured along its line
+  double get miles {
+    if (distance > 0) return distance;
+    double metres = 0;
+    for (Route route in routes) {
+      for (int i = 1; i < route.lines.length; i++) {
+        metres += Geolocator.distanceBetween(route.lines[i - 1][1],
+            route.lines[i - 1][0], route.lines[i][1], route.lines[i][0]);
+      }
+    }
+    return double.parse((metres / 1609.344).toStringAsFixed(1));
+  }
+
   List<Route> goodRoads;
   List<Maneuver> maneuvers;
   List<PointOfInterest> pointsOfInterest;
@@ -2312,7 +2794,7 @@ class MyTripItem extends TripItem {
         images: jsonObject['images'] ?? "",
 // expecting a string not List<dynamic>
         added: jsonObject["added"] ?? dateFormat.format(DateTime.now()),
-        distance: jsonObject["distance"] ?? 0,
+        distance: (jsonObject["distance"] ?? 0).toDouble(),
         score: jsonObject["score"] ?? 0,
         scored: jsonObject["scored"] ?? 0,
         downloads: jsonObject["downloads"] ?? 0,
@@ -2422,7 +2904,7 @@ class MyTripItem extends TripItem {
         "added": added,
         "score": score,
         "scored": scored,
-        "distance": distance,
+        "distance": miles,
         "downloads": downloads,
         "author_uri": authorUri,
         "author": author,

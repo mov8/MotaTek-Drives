@@ -1,9 +1,11 @@
 import 'package:drives/constants.dart';
-import 'package:drives/helpers/edit_helpers.dart';
 import 'package:flutter/material.dart';
 import 'package:drives/models/other_models.dart';
 import 'package:drives/classes/classes.dart';
 import '/theme.dart';
+import '/classes/send_group_email.dart';
+import '/services/services.dart';
+import '/helpers/edit_helpers.dart';
 
 /// Groups is the class that organises driving groups it handles:
 ///
@@ -67,6 +69,9 @@ class GroupTile extends StatefulWidget {
   final Function(int)? onCancel;
   final Function(int, bool, GroupTileController)? onExpand;
 
+  /// The open group's pencil, to change its name
+  final VoidCallback? onRename;
+
   final GroupTileController controller;
 
   final int index;
@@ -83,6 +88,7 @@ class GroupTile extends StatefulWidget {
     this.onSelect,
     this.onCancel,
     this.onExpand,
+    this.onRename,
   });
 
   @override
@@ -94,8 +100,6 @@ class _GroupTileState extends State<GroupTile> {
   bool _isNewGroup = false;
   bool _addMember = false;
   int _index = 0;
-  Color cardColor = const Color.fromRGBO(155, 212, 240, 1);
-  double cardElevation = 0;
   final List<String> dropdownOptions = [];
   int _memberCount = 0;
   final ExpansibleController _expansibleController = ExpansibleController();
@@ -117,6 +121,16 @@ class _GroupTileState extends State<GroupTile> {
     setState(() => _isNewGroup = true);
   }
 
+  // The app's text sizes (edit_helpers), from the theme
+  TextStyle get _nameStyle =>
+      titleStyle(context: context, color: Colors.black, size: 2)
+          .copyWith(fontWeight: FontWeight.bold);
+  TextStyle get _memberStyle =>
+      titleStyle(context: context, color: Colors.black, size: 3)
+          .copyWith(fontWeight: FontWeight.bold);
+  TextStyle get _detailStyle =>
+      textStyle(context: context, color: Colors.black, size: 2);
+
   @override
   Widget build(BuildContext context) {
     return RrExpansionTile(
@@ -133,11 +147,15 @@ class _GroupTileState extends State<GroupTile> {
           padding: EdgeInsetsGeometry.fromLTRB(5, 10, 0, 0),
           child: Text(
             '$_memberCount ${_memberCount == 1 ? 'member' : 'members'}',
-            style:
-                headlineStyle(context: context, size: 2, color: Colors.black),
+            style: _detailStyle,
           ),
         ),
         children: [
+          if (ClubService().canEditPages &&
+              widget.actions == GroupActions.none &&
+              widget.group.groupMembers().isNotEmpty)
+            SendGroupEmail(
+                key: ValueKey('email ${widget.group.id}'), group: widget.group),
           ...List.generate(
             widget.group.groupMembers().length,
             (index) => Dismissible(
@@ -158,9 +176,6 @@ class _GroupTileState extends State<GroupTile> {
               },
               background: Container(color: DrivesColours.current.neutral),
               child: Card(
-                borderOnForeground: true,
-                surfaceTintColor: cardColor,
-                elevation: cardElevation,
                 child: ListTile(
                   leading: widget.group
                           .groupMembers()[index]
@@ -170,17 +185,14 @@ class _GroupTileState extends State<GroupTile> {
                       : Icon(Icons.how_to_reg_outlined, size: 30),
                   title: Text(
                       memberName(member: widget.group.groupMembers()[index]),
-                      style: headlineStyle(
-                          context: context, size: 2, color: Colors.black)),
+                      style: _memberStyle),
                   subtitle: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(widget.group.groupMembers()[index].email,
-                          style: textStyle(
-                              context: context, size: 2, color: Colors.black)),
+                          style: _detailStyle),
                       Text(widget.group.groupMembers()[index].phone,
-                          style: textStyle(
-                              context: context, color: Colors.black, size: 2))
+                          style: _detailStyle)
                     ],
                   ),
                 ),
@@ -190,9 +202,7 @@ class _GroupTileState extends State<GroupTile> {
           if (widget.actions == GroupActions.addMember) ...[
             InviteMember(
               group: widget.group,
-              color: cardColor,
               addMember: true,
-              elevation: cardElevation,
               onInvite: (member) => addNewMember(member),
               onCancel: (value) => onCancel(),
             )
@@ -211,7 +221,10 @@ class _GroupTileState extends State<GroupTile> {
   /// Once the invitation has been sent a new empty member is added to the Group.members
 
   addNewMember(member) {
-    if (member != null && member.userId.isNotEmpty) {
+    // someone invited by email has no id until they register
+    if (member != null &&
+        (member.userId.isNotEmpty || member.phone.startsWith('Invited'))) {
+      member.toInvite = member.userId.isNotEmpty;
       widget.group.addMember(member);
       if (widget.onAdd != null) {
         widget.onAdd!(1);
@@ -261,7 +274,14 @@ class _GroupTileState extends State<GroupTile> {
 
   Widget titleSuffix() {
     if (_isNewGroup) {
-      return Icon(_titleOk ? Icons.check_circle_outline : Icons.star_outline);
+      // The tick keeps the name - it was only a picture, so a new group
+      // couldn't be saved until a member had been added from the top menu
+      return _titleOk
+          ? IconButton(
+              tooltip: 'Keep this name',
+              onPressed: () => widget.onEdit?.call(_index, false),
+              icon: const Icon(Icons.check_circle_outline))
+          : const Icon(Icons.star_outline);
     } else {
       return widget.group.name.length < 3
           ? IconButton(onPressed: () {}, icon: Icon(Icons.cancel_outlined))
@@ -287,13 +307,9 @@ class _GroupTileState extends State<GroupTile> {
         keyboardType: TextInputType.streetAddress,
         textInputAction: TextInputAction.next,
         textCapitalization: TextCapitalization.words,
-        decoration: InputDecoration(
-          border: OutlineInputBorder(),
-          hintText: "Enter the group's name",
-          labelText: 'Group name',
-          suffixIcon: titleSuffix(),
-        ),
-        style: textStyle(context: context, size: 2, color: Colors.black),
+        decoration: formDecoration('Group name', suffixIcon: titleSuffix())
+            .copyWith(labelStyle: labelStyle(context: context, size: 2)),
+        style: textStyle(context: context, color: Colors.black, size: 1),
         autovalidateMode: AutovalidateMode.onUserInteraction,
         onChanged: (text) {
           widget.group.name = text;
@@ -309,17 +325,24 @@ class _GroupTileState extends State<GroupTile> {
             flex: 10,
             child: Text(
               widget.group.name,
-              style:
-                  headlineStyle(context: context, size: 2, color: Colors.black),
+              style: _nameStyle,
             ),
           ),
+          if (widget.expanded &&
+              widget.onRename != null &&
+              widget.actions == GroupActions.none)
+            IconButton(
+              tooltip: 'Edit group name',
+              onPressed: widget.onRename,
+              icon: const Icon(Icons.edit_outlined),
+            ),
         ],
       );
     } else {
       _memberCount = 0;
       return Text(
         'Add a new driving group',
-        style: headlineStyle(context: context, size: 2, color: Colors.black),
+        style: _nameStyle,
       );
     }
   }

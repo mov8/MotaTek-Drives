@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import '/models/models.dart';
 import '/classes/classes.dart';
 import 'package:hive/hive.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 
 // https://resocoder.com/2019/09/30/hive-flutter-tutorial-lightweight-fast-database/
 // Although storing data as json is fine, at some stage should convert to adaptors
@@ -38,11 +38,31 @@ class UserRepository {
     await (await _box()).put('setup', jsonEncode(Setup().toJson()));
   }
 
+  /// Whether settings changed here have yet to reach the user's account
+  Future<void> setSettingsUnsent(bool unsent) async {
+    await (await _box()).put('settingsUnsent', unsent);
+  }
+
+  Future<bool> settingsUnsent() async =>
+      (await _box()).get('settingsUnsent') == true;
+
   // Retrieve and decode the model safely
   Future<User?> getUser() async {
     final String? jsonString = (await _box()).get('user');
     if (jsonString == null) return null;
     return User.fromJson(jsonDecode(jsonString));
+  }
+
+  /// Where the user last was - [latitude, longitude] - for where the map
+  /// starts
+  Future<void> savePosition(double latitude, double longitude) async {
+    await (await _box()).put('position', [latitude, longitude]);
+  }
+
+  Future<List<double>?> getPosition() async {
+    final dynamic position = (await _box()).get('position');
+    if (position is! List || position.length != 2) return null;
+    return [for (var value in position) (value as num).toDouble()];
   }
 
   Future<String> getJwt() async {
@@ -143,6 +163,8 @@ class TripRepository {
             name: 'error');
       }
     }
+    // the latest first - a uri starts with when it was made (a v7 uuid)
+    tripItems.sort((a, b) => b.uri.compareTo(a.uri));
     return tripItems;
   }
 }

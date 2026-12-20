@@ -1,7 +1,8 @@
 import 'dart:async';
+import '/services/settings_sync.dart';
 import 'dart:core';
 import 'dart:ui' as ui;
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:intl/intl.dart';
 import 'dart:math';
 import '/constants.dart';
@@ -380,8 +381,8 @@ class _CreateTripState extends State<CreateTrip> with TickerProviderStateMixin {
   Future<bool> dataFromDatabase() async {
     try {
       await getPermission();
-      _currentPosition = await MapService().currentPositionOrNull() ??
-          _currentPosition;
+      _currentPosition =
+          await MapService().currentPositionOrNull() ?? _currentPosition;
       // Setup is loaded from Hive at startup (main.dart initialise())
       if (Setup().hasLoggedIn) {
         _preferences.avoidMotorways = Setup().avoidMotorways;
@@ -498,7 +499,7 @@ class _CreateTripState extends State<CreateTrip> with TickerProviderStateMixin {
       if (MapService().sideDrawerController!.content ==
               BottomDrawerItems.settings &&
           MapService().sideDrawerController!.changed) {
-        Setup().save(); // <-- Writes the setup changes to Hive
+        saveSettings();
       }
     }
     setState(() {});
@@ -569,10 +570,8 @@ class _CreateTripState extends State<CreateTrip> with TickerProviderStateMixin {
         alignment: Alignment.topLeft,
         child: DirectionTile(
           controller: _directionTileController,
-          onTap: (index, routeIndex, pointIndex) => changeRoute(
-              lastManeuverIndex: index,
-              routeIndex: routeIndex,
-              pointIndex: pointIndex),
+          onTap: (routeIndex, pointIndex) =>
+              changeRoute(routeIndex: routeIndex, pointIndex: pointIndex),
         ),
       );
     } else {
@@ -582,17 +581,15 @@ class _CreateTripState extends State<CreateTrip> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> changeRoute(
-      {int lastManeuverIndex = 0,
-      int routeIndex = 0,
-      int pointIndex = 0}) async {
-    bool update = await CurrentTripItem().changeRoute(
-        lastManeuverIndex: lastManeuverIndex,
+  Future<void> changeRoute({int routeIndex = 0, int pointIndex = 0}) async {
+    // (the way ahead is the route after what had been driven)
+    int ahead = pointIndex > 0 ? routeIndex + 1 : routeIndex;
+    int? maneuver = await CurrentTripItem().changeRoute(
         position: CurrentTripItem().tripValues.position,
         routeIndex: routeIndex,
         pointIndex: pointIndex);
-    if (update) {
-      _directionTileController.updateRoute();
+    if (maneuver != null && _directionTileController.isAttached) {
+      _directionTileController.rejoined(maneuver: maneuver, route: ahead);
     }
   }
 

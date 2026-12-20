@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import '/classes/classes.dart'; //   my_trip_item.dart';
+import '/helpers/edit_helpers.dart';
 import '/constants.dart';
-import 'package:flutter/foundation.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:maplibre_gl/maplibre_gl.dart' show LatLng;
 import '/services/services.dart';
 
@@ -88,16 +88,23 @@ class TripHeaderTile extends StatefulWidget {
   State<TripHeaderTile> createState() => _TripHeaderTileState();
 }
 
-/// The trip being planned or followed: its name, and to read, its summary
-/// and details. They're written in AI assist's TripDetailsPanel - Edit
-/// details opens it, as Save trip does.
+/// The trip being planned or followed: its name, summary and details - typed
+/// here while it can be changed, as Create manually opens it and as Save trip
+/// does for one that lacks them. A saved trip's are only read, until Edit
+/// route.
 class _TripHeaderTileState extends State<TripHeaderTile> {
   final ExpansibleController _expandController = ExpansibleController();
+
+  /// The trip whose heading the user has open - the drawer's tiles are made
+  /// again by what's done on the map, and it stays open
+  static String _openFor = '';
 
   @override
   void initState() {
     super.initState();
     widget.controller?._addState(this);
+    // Opened for them, e.g. by Create manually - it stays open too
+    if (widget.expanded) _openFor = CurrentTripItem().uri;
   }
 
   @override
@@ -124,19 +131,52 @@ class _TripHeaderTileState extends State<TripHeaderTile> {
     }
   }
 
-  /// AI assist's panel, to write or change the details
-  void _editDetails() {
-    PlannerService().saving = null; // Done, not Save trip
-    BottomDrawerItems details = BottomDrawerItems.tripDetails;
-    kIsWeb
-        ? MapService().sideDrawerController?.setContent(content: details)
-        : MapService().bottomDrawerController?.setContent(content: details);
-  }
+  /// While a save waits for the details: how to finish it - the map's Save
+  /// trip chip, or where the drawer covers that, a button here
+  Widget _waiting(CurrentTripItem trip) => ListenableBuilder(
+        listenable: PlannerService(),
+        builder: (context, _) {
+          PlannerService planner = PlannerService();
+          VoidCallback? save = planner.saving;
+          if (save == null) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (chipsBesideDrawer)
+                  Text('To save, tap Save trip on the map.',
+                      style: Theme.of(context).textTheme.titleSmall)
+                else
+                  FilledButton.icon(
+                    icon: const Icon(Icons.save),
+                    label: const Text('Save trip'),
+                    onPressed: () {
+                      if (trip.headerComplete() != 7) {
+                        return planner.refuseSave();
+                      }
+                      dismissKeyboard();
+                      save();
+                    },
+                  ),
+                if (planner.saveProblem.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(planner.saveProblem,
+                        style: TextStyle(
+                            color: Theme.of(context).colorScheme.error)),
+                  ),
+              ],
+            ),
+          );
+        },
+      );
 
   @override
   Widget build(BuildContext context) {
     CurrentTripItem trip = CurrentTripItem();
     TextStyle? small = Theme.of(context).textTheme.bodyMedium;
+    bool editable = widget.appState != AppState.driveTrip && !trip.readOnly;
     return RrExpansionTile(
         context: context,
         child: ExpansionTile(
@@ -145,32 +185,41 @@ class _TripHeaderTileState extends State<TripHeaderTile> {
           collapsedBackgroundColor: Colors.white,
           controller: _expandController,
           backgroundColor: Colors.white,
-          title: Text(trip.title.isEmpty ? 'Trip details' : trip.title),
-          subtitle: trip.subTitle.isEmpty
+          title: Text(trip.title.isEmpty ? 'Trip details' : trip.title,
+              style: titleStyle(context: context, color: Colors.black)),
+          subtitle: trip.miles == 0 && trip.subTitle.isEmpty
               ? null
-              : Text(trip.subTitle,
-                  maxLines: 2, overflow: TextOverflow.ellipsis),
-          initiallyExpanded: widget.expanded,
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (trip.miles > 0)
+                      Text('${trip.miles.toStringAsFixed(1)} miles'),
+                    if (trip.subTitle.isNotEmpty)
+                      Text(trip.subTitle,
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+          initiallyExpanded: widget.expanded ||
+              (trip.uri.isNotEmpty && _openFor == trip.uri),
           // Shows the start of the trip being planned
           onExpansionChanged: (expanded) {
+            _openFor = expanded ? trip.uri : '';
             if (expanded) _showStart();
           },
           expandedCrossAxisAlignment: CrossAxisAlignment.start,
           childrenPadding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
           children: [
-            if (trip.body.isNotEmpty) Text(trip.body, style: small),
-            if (trip.headerComplete() == 0)
-              Text('Not named or described yet - Save trip will ask for them.',
-                  style: small),
-            if (widget.appState != AppState.driveTrip)
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  icon: const Icon(Icons.auto_awesome),
-                  label: const Text('Edit details'),
-                  onPressed: _editDetails,
-                ),
+            if (editable) ...[
+              TripFields(
+                // Auto-route has written its own trip's - and until there's a
+                // route there's nothing to write about
+                canWrite: !trip.aiSuggestion &&
+                    trip.routes.any((r) => r.lines.length > 1),
+                onChanged: () => setState(() {}),
               ),
+              _waiting(trip),
+            ] else if (trip.body.isNotEmpty)
+              Text(trip.body, style: small),
           ],
         ));
   }

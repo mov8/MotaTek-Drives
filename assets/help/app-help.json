@@ -7,7 +7,7 @@
       "url": "/docs/overview/#bar-account"
     },
     "bar.addContact": {
-      "hint": "Adds someone to your messages, by the email address they use for Drives.",
+      "hint": "Adds someone to your messages, by the email address they use for Drives, and opens the conversation ready for you to write to them.",
       "page": "messages",
       "title": "Add a contact",
       "url": "/docs/messages/#bar-addContact"
@@ -36,14 +36,8 @@
       "title": "Undo",
       "url": "/docs/my_trip/#bar-undo"
     },
-    "bar.writeMessage": {
-      "hint": "Opens the box to write a message in, at the bottom of the conversation.",
-      "page": "messages",
-      "title": "Write a message",
-      "url": "/docs/messages/#bar-writeMessage"
-    },
     "chip.addGreatRoad": {
-      "hint": "Starts a great road: the waypoints you add next are part of it, and the route between them is drawn in your great road colour.",
+      "hint": "For a trip you are creating: the cross-hairs take your great road colour, and the waypoints you add next are part of a great road, drawn in that colour.",
       "page": "my_trip",
       "title": "Great road mode",
       "url": "/docs/my_trip/#chip-addGreatRoad"
@@ -120,8 +114,20 @@
       "title": "Normal road mode",
       "url": "/docs/my_trip/#chip-greatRoadEnd"
     },
+    "chip.greatRoadFinish": {
+      "hint": "Move along to where the great road ends, with the cross-hairs on the route, and tap it: that stretch is drawn in your great road colour, and its details open.",
+      "page": "my_trip",
+      "title": "Great road end",
+      "url": "/docs/my_trip/#chip-greatRoadFinish"
+    },
+    "chip.greatRoadStart": {
+      "hint": "Shown when the cross-hairs are over the route.",
+      "page": "my_trip",
+      "title": "Great road start",
+      "url": "/docs/my_trip/#chip-greatRoadStart"
+    },
     "chip.group": {
-      "hint": "Lists the people on the group drive in the drawer, with the colour of their car on the map.",
+      "hint": "At the top are two big buttons: Message, which drops down the ready-made messages - one tap sends one to everybody, and the last choice, Write a message, is for your own words - and Everyone, the walkie-talkie.",
       "page": "my_trip",
       "title": "Group",
       "url": "/docs/my_trip/#chip-group"
@@ -133,7 +139,7 @@
       "url": "/docs/my_trip/#chip-insertWaypoint"
     },
     "chip.messages": {
-      "hint": "Shows the group drive’s messages in the drawer, where you can send one to everybody.",
+      "hint": "Shows the group drive’s messages in the drawer.",
       "page": "my_trip",
       "title": "Messages",
       "url": "/docs/my_trip/#chip-messages"
@@ -264,6 +270,12 @@
       "title": "Drives documentation",
       "url": "/docs/menu/#menu-docs"
     },
+    "menu.emails": {
+      "hint": "Writes the emails Drives sends for you: to everyone, to a group, or inviting people to a group drive.",
+      "page": "menu",
+      "title": "Edit / add emails",
+      "url": "/docs/menu/#menu-emails"
+    },
     "menu.events": {
       "hint": "Lists the group drives you’ve been invited to: swipe right to accept, left to decline.",
       "page": "menu",
@@ -318,6 +330,12 @@
       "title": "Register my details / Edit my details",
       "url": "/docs/menu/#menu-register"
     },
+    "menu.sendEmail": {
+      "hint": "Lists the general emails, each with a button to send it.",
+      "page": "menu",
+      "title": "Send a general email",
+      "url": "/docs/menu/#menu-sendEmail"
+    },
     "menu.settings": {
       "hint": "Changes how the app works for you: the colours of routes and great roads, your route preferences, what OpenStreetMap shows on the map, and so on.",
       "page": "menu",
@@ -331,7 +349,7 @@
       "url": "/docs/my_drives/#trip-delete"
     },
     "trip.load": {
-      "hint": "Opens the trip on the Explore page, to follow it or change it.",
+      "hint": "Opens the trip on the Explore page, from its start, to follow it or change it.",
       "page": "my_drives",
       "title": "Load Trip",
       "url": "/docs/my_drives/#trip-load"
@@ -381,7 +399,7 @@
       "url": "/docs/my_trip/"
     },
     "overview": {
-      "summary": "Drives is for planning, sharing and driving memorable trips - on your own, with friends or with your club. This page covers what it does, how the help is organised, the controls you'll meet, and your account.",
+      "summary": "Drives is for planning, sharing and driving memorable trips - on your own, with friends or with your club. This page covers what it does, how the help is organised, the controls you'll use, and your account.",
       "title": "Overview",
       "url": "/docs/overview/"
     },

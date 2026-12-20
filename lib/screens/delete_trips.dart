@@ -3,6 +3,7 @@ import '/classes/classes.dart';
 import '/models/other_models.dart';
 import '/services/services.dart';
 import '/theme.dart';
+import '/classes/chip_shortcuts.dart';
 
 /// Admin (web only): removes published trips from the server for good.
 /// Shown in the SideDrawer from the overflow menu.
@@ -17,6 +18,7 @@ class _DeleteTripsFormState extends State<DeleteTripsForm> {
   final List<TripSummary> _drives = [];
   late Future<bool> _loaded;
   int selected = 0;
+  String _search = '';
 
   @override
   void initState() {
@@ -27,7 +29,8 @@ class _DeleteTripsFormState extends State<DeleteTripsForm> {
   Future<bool> _loadTrips() async {
     _drives
       ..clear()
-      ..addAll(await getTripSummaries());
+      ..addAll(await getTripSummaries())
+      ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
     return true;
   }
 
@@ -46,38 +49,63 @@ class _DeleteTripsFormState extends State<DeleteTripsForm> {
     );
   }
 
+  /// The trips with what's typed in their title, description or author
+  List<TripSummary> get _found {
+    final String search = _search.trim().toLowerCase();
+    return [
+      for (TripSummary trip in _drives)
+        if ('${trip.title}\n${trip.subTitle}\n${trip.author}'
+            .toLowerCase()
+            .contains(search))
+          trip
+    ];
+  }
+
   Widget portraitView() {
     if (_drives.isEmpty) {
       return const Center(child: Text('There are no published trips.'));
     }
+    final List<TripSummary> found = _found;
     return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+        child: TextField(
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+            isDense: true,
+            filled: true,
+            fillColor: Colors.white,
+            prefixIcon: Icon(Icons.search),
+            hintText: 'Search by title, description or author',
+          ),
+          onChanged: (text) => setState(() => _search = text),
+        ),
+      ),
       Expanded(
         child: ListView.builder(
-          itemCount: _drives.length,
-          itemBuilder: (context, index) => Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            child: Card(
-              child: CheckboxListTile(
-                title: Text(_drives[index].title,
-                    style: const TextStyle(
-                        fontSize: 18, fontWeight: FontWeight.bold)),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (_drives[index].subTitle.trim().isNotEmpty)
-                      Text(_drives[index].subTitle),
-                    if (_drives[index].author.isNotEmpty)
-                      Text('by ${_drives[index].author}'),
-                    StarRating(
-                        onRatingChanged: (_) {}, rating: _drives[index].score),
-                  ],
-                ),
-                value: _drives[index].id == 1,
-                onChanged: (value) => setState(() {
-                  _drives[index].id = value! ? 1 : -1;
-                  selected += value ? 1 : -1;
-                }),
+          itemCount: found.length,
+          itemBuilder: (context, index) => Card(
+            key: ValueKey(found[index].uri),
+            child: CheckboxListTile(
+              title: Text(found[index].title,
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.bold)),
+              subtitle: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (found[index].subTitle.trim().isNotEmpty)
+                    Text(found[index].subTitle),
+                  if (found[index].author.isNotEmpty)
+                    Text('by ${found[index].author}'),
+                  StarRating(
+                      onRatingChanged: (_) {}, rating: found[index].score),
+                ],
               ),
+              value: found[index].id == 1,
+              onChanged: (value) => setState(() {
+                found[index].id = value! ? 1 : -1;
+                selected += value ? 1 : -1;
+              }),
             ),
           ),
         ),
@@ -86,14 +114,18 @@ class _DeleteTripsFormState extends State<DeleteTripsForm> {
         padding: const EdgeInsets.all(10),
         child: Align(
           alignment: Alignment.bottomLeft,
-          child: ActionChip(
-            onPressed: selected == 0 ? null : _confirmDelete,
-            backgroundColor: Colors.blue,
-            disabledColor:
-                Colors.blue.shade200, // until there's something to remove
-            avatar: const Icon(Icons.delete, color: Colors.white),
-            label: Text('Remove $selected trip${selected == 1 ? '' : 's'}',
-                style: const TextStyle(fontSize: 18, color: Colors.white)),
+          child: ChipShortcuts.forPanel(
+            shortcuts: {if (selected > 0) 'r': _confirmDelete},
+            child: ActionChip(
+              onPressed: selected == 0 ? null : _confirmDelete,
+              backgroundColor: Colors.blue,
+              disabledColor:
+                  Colors.blue.shade200, // until there's something to remove
+              avatar: const Icon(Icons.delete, color: Colors.white),
+              label: ChipShortcuts.label(
+                  'Remove $selected trip${selected == 1 ? '' : 's'}', 'r',
+                  style: const TextStyle(fontSize: 18, color: Colors.white)),
+            ),
           ),
         ),
       ),
@@ -107,8 +139,14 @@ class _DeleteTripsFormState extends State<DeleteTripsForm> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text('Remove $selected trip${selected == 1 ? '' : 's'}?'),
-        content: const Text('They are deleted from the server, with their '
-            'routes, points of interest and photos. This cannot be undone.'),
+        content: SingleChildScrollView(
+          child: Text('${[
+            for (TripSummary trip in _drives)
+              if (trip.id == 1) trip.title
+          ].join('\n')}\n\n'
+              'They are deleted from the server, with their routes, points of '
+              'interest and photos. This cannot be undone.'),
+        ),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context, false),

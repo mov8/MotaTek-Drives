@@ -1,12 +1,12 @@
 import 'package:universal_io/universal_io.dart';
 import 'package:flutter/foundation.dart';
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:uuid/uuid.dart';
 import 'package:flutter/material.dart';
 import 'package:record/record.dart';
 import 'autocomplete_widget.dart';
 import '/services/web_helper.dart';
-import '/helpers/edit_helpers.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
@@ -18,6 +18,14 @@ import '/classes/sound_repository.dart';
 //import ''
 // Below example of implementing a voice recording widget
 // https://ahmedghaly15.medium.com/flutter-deep-dive-implementing-seamless-audio-recording-4249ecbb04bb
+
+/// How wide a Fab opens: nearly the whole of a phone's screen (the app, or
+/// the web in a phone's browser), part of a wider one
+double _openWidth(BuildContext context) {
+  final double screen = MediaQuery.sizeOf(context).width;
+  if (!kIsWeb) return screen - 40;
+  return math.max(screen * .4, math.min(screen - 40, 380));
+}
 
 class PlaceFinder extends StatefulWidget {
   final double width;
@@ -69,10 +77,16 @@ class _PlaceFinderState extends State<PlaceFinder> {
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(20, 5, 2, 5),
                       child: AutocompletePlace(
-                        optionsMaxHeight: 100,
+                        // as far as there's room above the keyboard
+                        optionsMaxHeight:
+                            MediaQuery.sizeOf(context).height * .45,
                         searchLength: 3,
-                        style: textStyle(context: context, color: Colors.black),
+                        style:
+                            const TextStyle(fontSize: 18, color: Colors.black),
                         decoration: InputDecoration(
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 10),
                           filled: true,
                           fillColor: Colors.white,
                           border:
@@ -111,11 +125,7 @@ class _PlaceFinderState extends State<PlaceFinder> {
                   padding: EdgeInsets.fromLTRB(0, 0, 4, 0),
                   child: IconButton(
                     onPressed: () {
-                      setState(() {
-                        _width = kIsWeb
-                            ? MediaQuery.of(context).size.width * .4
-                            : MediaQuery.of(context).size.width - 40;
-                      });
+                      setState(() => _width = _openWidth(context));
                     },
                     icon: Icon(Icons.search,
                         size: _height / 2, color: Colors.white),
@@ -233,7 +243,12 @@ class _FloatingChecklistState extends State<FloatingChecklist> {
                                   });
                                 },
                                 title: Text(_choices[index].keys.toList()[0],
-                                    style: TextStyle(fontSize: 20)),
+                                    style: TextStyle(
+                                        fontSize:
+                                            MediaQuery.sizeOf(context).width <
+                                                    500
+                                                ? 16
+                                                : 20)),
                               ),
                             ),
                           ),
@@ -280,10 +295,7 @@ class _FloatingChecklistState extends State<FloatingChecklist> {
                     setState(
                       () {
                         _expanded = false;
-                        _width = kIsWeb
-                            ? MediaQuery.of(context).size.width * .4
-                            : MediaQuery.of(context).size.width -
-                                40; // _maxWidth;
+                        _width = _openWidth(context);
                       },
                     );
                   },
@@ -561,9 +573,7 @@ class _FloatingTextEditState extends State<FloatingTextEdit> {
                   onPressed: () {
                     setState(() {
                       _expanded = false;
-                      _width = kIsWeb
-                          ? MediaQuery.of(context).size.width * .4
-                          : MediaQuery.of(context).size.width - 40;
+                      _width = _openWidth(context);
                       if (widget.onOpen != null) {
                         widget.onOpen!(true);
                       }

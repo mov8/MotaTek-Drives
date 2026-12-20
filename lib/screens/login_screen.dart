@@ -1,14 +1,22 @@
 import '/models/models.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '/services/services.dart';
+import '/screens/sign_up.dart';
 import '/constants.dart';
 import '/helpers/helpers.dart';
+import '/classes/classes.dart';
+import '/theme.dart';
 
 class LoginScreen extends StatefulWidget {
   /// Called instead of popping the route when the screen isn't a route of
   /// its own - on the web it's shown in the SideDrawer
   final VoidCallback? onClose;
-  const LoginScreen({super.key, this.onClose});
+
+  /// When given, shows the sign-up form to register or reset a password
+  /// (BetaWelcome does) - reset is true for an email with an account
+  final ValueChanged<bool>? onRegister;
+  const LoginScreen({super.key, this.onClose, this.onRegister});
   @override
   State<LoginScreen> createState() => _LoginScreen();
 }
@@ -16,413 +24,325 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreen extends State<LoginScreen> {
   final FocusNode emFocusNode = FocusNode();
   final FocusNode pwFocusNode = FocusNode();
-  final FocusNode fnFocusNode = FocusNode();
-  final FocusNode snFocusNode = FocusNode();
-  TextEditingController controllerEm = TextEditingController();
-  TextEditingController controllerPw = TextEditingController();
-  TextEditingController controllerFn = TextEditingController();
-  TextEditingController controllerSn = TextEditingController();
+  final TextEditingController controllerEm = TextEditingController();
+  final TextEditingController controllerPw = TextEditingController();
   LoginStatus loginStatus = LoginStatus.noData;
   bool _seePassword = false;
 
-  @override
-  void initState() {
-    super.initState();
-    emFocusNode.requestFocus();
-  }
+  /// The email was confirmed on the website's Join the beta page, and has no
+  /// account yet: registering needs no emailed code
+  bool _beta = false;
 
+  /// The email has no account: the button stays Register, whatever is typed
+  /// as a password
+  bool _unknown = false;
+  bool _known = false; // the email has an account
+  bool _sending = false; // the code is being asked for
+  String _problem = ''; // why Register or a password reset didn't work
+
+  /// What's said under the boxes for each LoginStatus
   List<dynamic> statusPrompts = [
-    {'hint': '', 'button': 'Cancel', 'error': false}, // noData
-    {'hint': 'email missing', 'button': 'Cancel', 'error': true}, // noEmail
+    {'hint': '', 'error': false}, // noData
+    {'hint': 'Please type your email address', 'error': true}, // noEmail
+    {'hint': "That email address isn't complete", 'error': false}, // invalid
+    {'hint': "That email address isn't registered", 'error': false}, // unknown
+    {'hint': '', 'error': false}, // emailKnown
+    {'hint': 'Please type your password', 'error': false}, // noPassword
+    {'hint': '', 'error': false}, // passwordValid
+    {'hint': 'Incorrect password', 'error': true}, // passwordUnknown
     {
-      'hint': 'email invalid',
-      'button': 'Cancel',
-      'error': false
-    }, // emailInvalid
-    {
-      'hint': 'email not registered',
-      'button': 'Register',
-      'error': false
-    }, // emailUnknown
-    {
-      'hint': 'leave empty to reset password',
-      'button': 'Reset Password',
-      'error': false,
-    }, // emailKnown
-    {'hint': 'enter password', 'button': '', 'error': false}, // noPassword
-    {'hint': '', 'button': 'Login', 'error': false}, // validPassword
-    {
-      'hint': 'incorrect password',
-      'button': 'Reset Password',
-      'error': true
-    }, // passwordUnknown
-    {
-      'hint': 'must be longer than 7 characters',
-      'button': 'Cancel',
+      'hint': 'The password needs 8 characters or more',
       'error': false
     }, // passwordTooShort
     {
-      'hint': "couldn't log in just now - please try again",
-      'button': 'Login',
+      'hint': "Couldn't log in just now - please try again",
       'error': true
     }, // loginFailed
   ];
   User user = Setup().user;
 
-  void _close([LoginState? state]) {
+  @override
+  void initState() {
+    super.initState();
+    user.password = '';
+    controllerEm.text = user.email;
+    emFocusNode.requestFocus();
+    if (emailRegex.hasMatch(user.email)) _lookUp(user.email);
+  }
+
+  @override
+  void dispose() {
+    emFocusNode.dispose();
+    pwFocusNode.dispose();
+    controllerEm.dispose();
+    controllerPw.dispose();
+    super.dispose();
+  }
+
+  void _close({bool loggedIn = false}) {
     // Logged in by either button or the keyboard's Done: the app bars'
     // account icon shows it, wherever the login screen was opened from
-    if (state == LoginState.login) {
+    if (loggedIn) {
       MapService().persistentAppBarController?.refresh();
       MapService().webAppBarController?.update();
     }
     if (widget.onClose != null) {
       widget.onClose!();
     } else {
-      Navigator.pop(context, state);
+      Navigator.pop(context);
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    controllerEm.text = user.email;
-    controllerPw.text = user.password;
-    controllerFn.text = user.forename;
-    controllerSn.text = user.surname;
-    return Scaffold(
-      backgroundColor: Colors.white,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: Image.asset(
-              'assets/images/login.png',
-              fit: BoxFit.cover,
+  /// A registered email moves on to the password, any other offers Register -
+  /// and a beta tester without an account goes straight to the sign-up form.
+  /// (It used to fetch every registered email starting with what was typed and
+  /// fill one in - so anyone could find out other people's emails.)
+  Future<void> _lookUp(String typed) async {
+    final found = await checkEmail(email: typed);
+    // still the same email once the answer arrives
+    if (!mounted || typed != user.email) return;
+    if (found == null) {
+      setState(() => _problem =
+          "Couldn't check your email - check your internet connection");
+    } else if (found.registered) {
+      user.password = '';
+      controllerPw.clear();
+      setState(() {
+        _problem = '';
+        _known = true;
+        loginStatus = LoginStatus.emailKnown;
+      });
+      pwFocusNode.requestFocus();
+    } else {
+      // The focus stays put: they may still be typing the address
+      // (name@domain.co on the way to .com)
+      setState(() {
+        _problem = '';
+        _unknown = true;
+        _beta = found.beta;
+        loginStatus = LoginStatus.emailUnknown;
+      });
+      // Register stays on the button, should the form not open
+      if (found.beta) await _openSignUp();
+    }
+  }
+
+  /// The sign-up form, to register or to choose a new password. Both need the
+  /// emailed code, except a beta tester registering
+  Future<void> _openSignUp() async {
+    if (_sending) return;
+    final bool reset = _canReset;
+    Setup().user = user;
+    user.password = '';
+    if (!_beta) {
+      setState(() {
+        _sending = true;
+        _problem = '';
+      });
+      bool sent = await postValidateUser(user: user);
+      if (!mounted) return;
+      setState(() => _sending = false);
+      if (!sent) {
+        setState(() =>
+            _problem = "Couldn't email you a code just now - please try again");
+        return;
+      }
+    }
+    if (widget.onRegister != null) {
+      widget.onRegister!(reset);
+    } else if (kIsWeb) {
+      MapService()
+          .sideDrawerController
+          ?.setContent(content: BottomDrawerItems.register);
+      if (widget.onClose == null) Navigator.pop(context);
+    } else {
+      final navigator = Navigator.of(context);
+      _close();
+      navigator
+          .push(MaterialPageRoute(builder: (context) => const SignupForm()));
+    }
+  }
+
+  Future<void> _login() async {
+    Setup().user = user;
+    Map<String, dynamic> response = await tryLogin(user: user);
+    if (!mounted) return;
+    if (response['msg'] == 'OK') {
+      /// If the user has logged in correctly then the api will contain the
+      /// user's details.
+      Setup().saveUser();
+      _close(loggedIn: true);
+    } else {
+      setState(() => loginStatus = loginRefused(response));
+    }
+  }
+
+  void _onButton() {
+    if (loginStatus == LoginStatus.emailUnknown) {
+      _openSignUp();
+    } else {
+      _login();
+    }
+  }
+
+  /// The button is Register for an email with no account, and otherwise Log
+  /// in, which waits for a password long enough to try
+  bool get _canPress => const [
+        LoginStatus.emailUnknown,
+        LoginStatus.passwordValid,
+        LoginStatus.loginFailed,
+      ].contains(loginStatus);
+
+  /// Offered once the email is known to have an account
+  bool get _canReset => _known || loginStatus == LoginStatus.passwordUnknown;
+
+  String get _hint {
+    if (_problem.isNotEmpty) return _problem;
+    return statusPrompts[loginStatus.index]['hint'];
+  }
+
+  Widget _form() {
+    final bool register = loginStatus == LoginStatus.emailUnknown;
+    final bool error = _problem.isNotEmpty ||
+        statusPrompts[loginStatus.index]['error'] == true;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          style: formTextStyle,
+          maxLength: 100,
+          controller: controllerEm,
+          focusNode: emFocusNode,
+          textInputAction: TextInputAction.next,
+          keyboardType: TextInputType.emailAddress,
+          autofillHints: const [AutofillHints.email],
+          textCapitalization: TextCapitalization.none,
+          inputFormatters: [
+            LowerCaseTextFormatter(),
+          ],
+          decoration: formDecoration('Email address'),
+          onChanged: (value) {
+            user.email = value.toLowerCase();
+
+            /// Clear error message if correcting email
+            setState(() {
+              loginStatus = LoginStatus.noData;
+              _known = false;
+              _unknown = false;
+              _beta = false;
+              _problem = '';
+            });
+            if (emailRegex.hasMatch(user.email)) _lookUp(user.email);
+          },
+          onSubmitted: (text) {
+            if (loginStatus == LoginStatus.emailKnown) {
+              setState(() => loginStatus = LoginStatus.noPassword);
+              pwFocusNode.requestFocus();
+            } else if (emailRegex.hasMatch(user.email)) {
+              setState(() => loginStatus = LoginStatus.emailUnknown);
+            } else {
+              setState(() => loginStatus = LoginStatus.emailInvalid);
+            }
+          },
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: controllerPw,
+          focusNode: pwFocusNode,
+          obscureText: !_seePassword,
+          style: formTextStyle,
+          textInputAction: TextInputAction.done,
+          keyboardType: TextInputType.visiblePassword,
+          autofillHints: const [AutofillHints.password],
+          decoration: formDecoration(
+            'Password',
+            suffixIcon: IconButton(
+              icon:
+                  Icon(_seePassword ? Icons.visibility_off : Icons.visibility),
+              tooltip: _seePassword ? 'Hide password' : 'Show password',
+              onPressed: () => setState(() => _seePassword = !_seePassword),
             ),
           ),
-          Positioned.fill(
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.black.withValues(alpha: 0.4), // // Light shadow top
-                    Colors.black.withValues(alpha: 0.6), // Dark contrast bottom
-                  ],
-                ),
-              ),
+          onChanged: (value) => setState(() {
+            user.password = value;
+            if (_unknown) return;
+            loginStatus = value.length < 8
+                ? LoginStatus.passwordTooShort
+                : LoginStatus.passwordValid;
+            _problem = '';
+          }),
+          onSubmitted: (_) {
+            if (_unknown) return;
+            if (user.password.length < 8) {
+              setState(() => loginStatus = LoginStatus.passwordTooShort);
+            } else {
+              _login();
+            }
+          },
+        ),
+        if (_canReset)
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: _sending ? null : _openSignUp,
+              child: const Text('Forgotten your password?',
+                  style: TextStyle(fontSize: 16)),
             ),
           ),
-          Padding(
-            padding: EdgeInsets.fromLTRB(20, 50, 20, 0),
-            child: Column(
-              children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(10, 20, 10, 50),
-                  child: Center(
-                    child: Text(
-                      'Login to Drives',
-                      style: TextStyle(
-                        fontSize: 36,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        style: TextStyle(
-                            fontSize: 20,
-                            color: Colors.black,
-                            overflow: TextOverflow.ellipsis),
-                        maxLength: 100,
-                        controller: controllerEm,
-                        focusNode: emFocusNode,
-                        textInputAction: TextInputAction.next,
-                        keyboardType: TextInputType.emailAddress,
-                        autofillHints: const [AutofillHints.email],
-                        textCapitalization: TextCapitalization.none,
-                        inputFormatters: [
-                          LowerCaseTextFormatter(),
-                        ],
-                        decoration: InputDecoration(
-                          filled: true,
-                          fillColor: Colors.white.withValues(alpha: 0.9),
-                          label: Text.rich(
-                            TextSpan(
-                              text: '* ',
-                              style: TextStyle(fontSize: 32, color: Colors.red),
-                              children: [
-                                TextSpan(
-                                  text: 'email address',
-                                  style: TextStyle(
-                                      fontSize: 20, color: Colors.blue),
-                                ),
-                              ],
-                            ),
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          hintStyle:
-                              TextStyle(fontSize: 18, color: Colors.blue),
-                        ),
-                        onChanged: (value) async {
-                          user.email = value.toLowerCase();
-
-                          /// Clear error message if correcting email
-                          if (loginStatus != LoginStatus.noData) {
-                            setState(() => loginStatus = LoginStatus.noData);
-                          }
-
-                          /// A registered email moves on to the password. (It used to fetch every
-                          /// registered email starting with what was typed and fill one in - so
-                          /// anyone could find out other people's emails.)
-                          if (emailRegex.hasMatch(user.email)) {
-                            String typed = user.email;
-                            bool found = await checkEmail(email: typed);
-                            // still the same email once the answer arrives
-                            if (found && typed == user.email && mounted) {
-                              user.password = '';
-                              controllerPw.clear();
-                              loginStatus = LoginStatus.emailKnown;
-                              setState(() => pwFocusNode.requestFocus());
-                            }
-                          }
-                        },
-                        onSubmitted: (text) async {
-                          text = text.toLowerCase();
-                          controllerEm.text = text.toLowerCase();
-                          if (loginStatus == LoginStatus.emailKnown) {
-                            loginStatus = LoginStatus.noPassword;
-                            setState(() => pwFocusNode.requestFocus());
-                          } else if (emailRegex.hasMatch(user.email)) {
-                            setState(
-                                () => loginStatus = LoginStatus.emailUnknown);
-                          } else {
-                            setState(
-                                () => loginStatus = LoginStatus.emailInvalid);
-                          }
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                SizedBox(height: 30),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                          obscureText: !_seePassword,
-                          obscuringCharacter: '\u25CF', // <- bold bullet
-                          cursorHeight: 20,
-                          decoration: InputDecoration(
-                            filled: true,
-                            fillColor: Colors.white.withValues(alpha: 0.9),
-                            floatingLabelAlignment:
-                                FloatingLabelAlignment.start,
-                            label: Padding(
-                              padding: EdgeInsetsGeometry.fromLTRB(2, 5, 0, 0),
-                              child: Text.rich(
-                                TextSpan(
-                                  text: '* ',
-                                  style: TextStyle(
-                                      fontSize: 32, color: Colors.red),
-                                  children: [
-                                    TextSpan(
-                                      text: 'password - 8 characters or more',
-                                      style: TextStyle(
-                                          fontSize: 20, color: Colors.blue),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            isDense: true,
-                            suffixIcon: IconButton(
-                              padding: EdgeInsets.zero,
-                              constraints:
-                                  const BoxConstraints(), // Removes 48x48 min touch target
-                              icon: Icon(
-                                _seePassword
-                                    ? Icons.visibility_off
-                                    : Icons.visibility,
-                                size: 20, // Standard readable icon size
-                              ),
-                              onPressed: () {
-                                setState(() {
-                                  _seePassword = !_seePassword;
-                                });
-                              },
-                            ),
-                          ),
-                          textInputAction: TextInputAction.done,
-                          keyboardType: TextInputType.visiblePassword,
-                          autofillHints: const [AutofillHints.password],
-                          focusNode: pwFocusNode,
-                          style: TextStyle(
-                              fontSize: 22,
-                              color: Colors.black,
-                              letterSpacing: _seePassword ? 2 : 0),
-                          onChanged: (value) => setState(() {
-                                if (value.length < 8) {
-                                  loginStatus = LoginStatus.passwordTooShort;
-                                } else {
-                                  loginStatus = LoginStatus.passwordValid;
-                                }
-                                user.password = value;
-                              }),
-                          onSubmitted: (_) async {
-                            if (user.password.length < 8) {
-                              setState(() =>
-                                  loginStatus = LoginStatus.passwordTooShort);
-                            } else {
-                              Map<String, dynamic> response =
-                                  await tryLogin(user: Setup().user);
-                              String status = response['msg'] ?? '';
-                              if (context.mounted && status == 'OK') {
-                                Setup().user = user;
-                                setState(() => fnFocusNode.requestFocus());
-
-                                /// If the user has logged in correctly then the api will contain the
-                                /// user's details.
-                                /// The Mobile version will store the user details in SQLite
-                                /// The Web version will only save the JWT but will have to retrieve the
-                                /// setup Json Object from the api that contains full user details and colours etc
-                                Setup().saveUser();
-                                _close(LoginState.login);
-                              } else {
-                                setState(
-                                    () => loginStatus = loginRefused(response));
-                              }
-                            }
-                          }),
-                    )
-                  ],
-                ),
-                const SizedBox(height: 5),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        statusPrompts[loginStatus.index]['hint'],
-                        style: textStyle(
-                          context: context,
-                          size: 2,
-                          color: statusPrompts[loginStatus.index]['error']
-                              ? Colors.red
-                              : Colors.black,
-                        ),
-                      ),
-                    )
-                  ],
-                ),
-                Padding(
-                  padding: EdgeInsets.fromLTRB(5, 15, 5, 20),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        flex: 8,
-                        child: TextField(
-                          decoration: InputDecoration(
-                            filled: true,
-                            fillColor: Colors.white.withValues(alpha: 0.9),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            label: Text('forename',
-                                style: TextStyle(
-                                    fontSize: 22, color: Colors.blue)),
-                          ),
-                          textInputAction: TextInputAction.next,
-                          textCapitalization: TextCapitalization.words,
-                          keyboardType: TextInputType.name,
-                          focusNode: fnFocusNode,
-                          style: textStyle(
-                              context: context, color: Colors.black, size: 3),
-                          onChanged: (value) => setState(() {
-                            user.forename = value;
-                          }),
-                        ),
-                      ),
-                      SizedBox(width: 10),
-                      Expanded(
-                        flex: 8,
-                        child: TextField(
-                          decoration: InputDecoration(
-                            filled: true,
-                            fillColor: Colors.white.withValues(alpha: 0.9),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            label: Text('surname',
-                                style: TextStyle(
-                                    fontSize: 22, color: Colors.blue)),
-                          ),
-                          textInputAction: TextInputAction.done,
-                          textCapitalization: TextCapitalization.words,
-                          keyboardType: TextInputType.name,
-                          focusNode: snFocusNode,
-                          style: textStyle(
-                              context: context, color: Colors.black, size: 3),
-                          onChanged: (value) => setState(
-                            () {
-                              user.surname = value;
-                            },
-                          ),
-                        ),
-                      )
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: EdgeInsetsGeometry.fromLTRB(0, 5, 0, 0),
-                  child: Center(
-                    child: ActionChip(
-                      onPressed: () async {
-                        if (statusPrompts[loginStatus.index]['button'] ==
-                            'Cancel') {
-                          _close();
-                        }
-                        if (loginStatus == LoginStatus.emailUnknown) {
-                          Setup().user = user;
-                          _close();
-                        } else if ((user.password.isEmpty ||
-                            loginStatus == LoginStatus.passwordUnknown)) {
-                          Setup().user = user;
-                          _close();
-                        } else {
-                          Map<String, dynamic> response =
-                              await tryLogin(user: Setup().user);
-                          String status = response['msg'] ?? '';
-                          if (context.mounted && status == 'OK') {
-                            MapService().persistentAppBarController?.update('');
-                            _close(LoginState.login);
-                          } else {
-                            setState(
-                                () => loginStatus = loginRefused(response));
-                          }
-                        }
-                      },
-                      backgroundColor: Colors.blue,
-                      label: Text(
-                        statusPrompts[loginStatus.index]['button'],
-                        style: TextStyle(fontSize: 22, color: Colors.white),
-                      ),
-                    ),
-                  ),
-                )
-              ],
-            ),
+        const SizedBox(height: 14),
+        if (_hint.isNotEmpty) ...[
+          Text(
+            _hint,
+            style: TextStyle(
+                fontSize: 16,
+                color: error ? Colors.red.shade800 : DrivesColours.current.ink),
+          ),
+          const SizedBox(height: 14),
+        ],
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(52),
+              textStyle: const TextStyle(fontSize: 20)),
+          icon: Icon(register ? Icons.person_add_alt : Icons.login),
+          label: Text(_sending
+              ? 'Please wait...'
+              : register
+                  ? 'Register'
+                  : 'Log in'),
+          onPressed: !_sending && _canPress ? _onButton : null,
+        ),
+        // The way into the app (BetaWelcome) has no back arrow
+        if (widget.onRegister != null) ...[
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: _sending ? null : _close,
+            child: const Text('New to Drives? Register',
+                style: TextStyle(fontSize: 18)),
           ),
         ],
+      ],
+    );
+  }
+
+  /// Laid out as Register is (SignupForm): a white card under the app bar
+  @override
+  Widget build(BuildContext context) {
+    final Widget content = FormCard(child: _form());
+    if (kIsWeb) {
+      return ScreensAppBarBottom(
+        heading: 'Log in to Drives',
+        textColor: DrivesColours.current.ink,
+        content: content,
+      );
+    }
+    return Scaffold(
+      backgroundColor: DrivesColours.current.brand,
+      appBar: ScreensAppBar(
+        heading: 'Log in',
+        prompt: 'Log in to Drives.',
+        showLeading: widget.onRegister == null,
       ),
+      body: content,
     );
   }
 }

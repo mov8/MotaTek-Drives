@@ -175,7 +175,9 @@ class PositionService {
     }
 
     trip.routes.last.lines.add(position.list);
-    if (trip.isGoodRoad && trip.goodRoads.isNotEmpty) {
+    if (trip.isGoodRoad &&
+        trip.greatRoadStopAt == null &&
+        trip.goodRoads.isNotEmpty) {
       trip.goodRoads.last.lines.add(position.list);
       changes = changes.add(MapUpdates.goodRoads);
     }

@@ -1,92 +1,62 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:pointer_interceptor/pointer_interceptor.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:image_picker/image_picker.dart';
 import '/services/services.dart';
 import '/classes/classes.dart';
 import '/helpers/helpers.dart';
 import '/theme.dart';
+import '/helpers/email_helpers.dart';
+import '/models/email_item.dart';
+import '/services/email_service.dart';
 
-String mdData = '''
-# Drives Free Trip Planning App
---- 
+/// An email's preview, to the right of the drawer, in place of the Home or
+/// Shop page the editor otherwise shows its changes on
+class _EmailPreview {
+  final EmailKind kind;
+  final String Function() subject;
+  _EmailPreview(this.kind, this.subject);
 
-Name  | Favourite Colour
-------------- | -------------
-Rooney  | Red
-Fred  | Blue
-Lisa  | Yellow
-Kyle  | Maroon
-Sammy  | Blue
-  
-> blockquote  
+  MdStyleSheet getStyle() => MdStyleSheet();
+  String getMarkdown() => '';
+  String get currentUri => '';
 
-> [!INFO]  Callout ?                                                                                   
+  void update(Map<String, dynamic> data) {
+    final MdStyleSheet style = data['style'];
+    final String heading = subject().trim();
+    MapService().sideDrawerController?.setDetails(Container(
+          color: Colors.white,
+          width: double.infinity,
+          padding: const EdgeInsets.all(24),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                    'Subject: ${heading.isEmpty ? '(none yet)' : previewSubject(heading, kind)}',
+                    style:
+                        const TextStyle(fontSize: 16, color: Colors.black54)),
+                const Divider(height: 24),
+                MarkdownBody(
+                  data: tidyMarkdown(previewFields(data['data'] ?? '', kind)),
+                  imageBuilder: (Uri uri, String? title, String? alt) =>
+                      imageBuilder(uri, title, alt),
+                  styleSheet: style.markdownStyleSheet,
+                ),
+              ],
+            ),
+          ),
+        ));
+  }
 
-sentence with a footnote. [^1] 
-
-- [x] **First line**
-- [ ] Second line
-- [ ] Third line
-
-this is a ==highlight==
-
-this is a ~subscript~ 
-
-1. **Ordered 1**
-2. Ordered 2
-3. Ordered 3
-
-- **Unordered 1**
-- Unordered 2
-- Unordered 3
-
-  ---
-
-# My New Blog Post
-
-### What I did today!
-#### *December 25, 2020*
-Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
-
----
-
-# My Second post about new code!
-**Check out this code snippet**
-
-``` dart 
-main() {
-  var poemLines = lines(poem);
-  print(yell(poemLines.first));
-
-  // functions are first-class
-  var whisper = (String str) => str.toLowerCase();
-  print(poemLines.map(whisper).last);
+  // (the form looks after its own list of emails)
+  void reload() {}
+  Future<void> refreshItems({String? select}) async {}
 }
-```
-''';
-
-/// Four tabs appear to work as a line break
-String mdHelp = '''
-# Markdown syntax 
----
-| Element | Syntax |
-|----------|-----------------------------------|
-|Headings  | `# H1  ## H2          ### H3 #### H4`|
-|Bold | ` **bold text** `|
-|Italic | ` *italicised text* `|
-|Blockquote | ` > blockquote `|
-|Ordered List | `1. First Item        2. Second Item`|
-|Unordered List | `- First Item       - Second Item `|
-|Horizontal Rule | `---`|
-|Link | ` [title](https://www.example.com) `|
-|Check List | ` - [x] Item 1        - [ ] Item 2 `|
-|Table | `!Col 1 !Col 2 !       !------!-------!        !text 1!text 2!       !text 3! text 4!`|
-|Line break| `four       tabs`|
-
-''';
 
 class MarkdownForm extends StatefulWidget {
   final Map<String, dynamic> markdownData;
@@ -110,22 +80,215 @@ class _MarkdownFormState extends State<MarkdownForm> {
   final TextEditingController _textEditingController = TextEditingController();
   late final _controller;
   bool _hidden = true;
-  List<String> _buffer = [];
-  int _bufferIndex = -1;
+  final UndoHistoryController _history = UndoHistoryController();
+
+  /// A new one for each email opened, so Undo doesn't go back into the
+  /// one before
+  int _document = 0;
+
+  /// The server's id for the item being edited - '' for a new one
+  String _uri = '';
+
+  /// Writing an email - null for the Home and Shop pages
+  EmailKind? get _kind => EmailKind.ofDataType(widget.dataType);
+  final TextEditingController _subject = TextEditingController();
+  List<EmailItem> _emails = [];
 
   @override
   void initState() {
     super.initState();
-    _controller = widget.dataType == 'shop'
-        ? MapService().shopController
-        : MapService().homeController;
+    final EmailKind? kind = _kind;
+    _controller = kind != null
+        ? _EmailPreview(kind, () => _subject.text)
+        : widget.dataType == 'shop'
+            ? MapService().shopController
+            : MapService().homeController;
     _stylesheet = _controller!.getStyle();
 
-    _textEditingController.value =
-        TextEditingValue(text: _controller!.getMarkdown() // mdHelp
-            );
-    _textEditingController.addListener(_lastCharacter);
+    _setText(_controller!.getMarkdown());
+    _textEditingController.addListener(_textChanged);
     _markdownData = widget.markdownData;
+    // Editing the item shown on the page - so it's updated, not added again
+    _uri = widget.uri.isNotEmpty ? widget.uri : _controller.currentUri;
+    if (kind != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _fetchEmails());
+    }
+  }
+
+  /// The emails of this kind, with [select] (or the newest) in the editor
+  Future<void> _fetchEmails({String? select}) async {
+    final List<EmailItem>? emails = await getEmails(_kind!);
+    if (!mounted) return;
+    if (emails == null) {
+      _say("The emails couldn't be fetched");
+      return;
+    }
+    setState(() => _emails = emails);
+    EmailItem? chosen;
+    for (EmailItem email in emails) {
+      if (email.id == select) chosen = email;
+    }
+    _openEmail(chosen ?? (emails.isEmpty ? null : emails.first));
+  }
+
+  /// [email] in the editor - null for a new one
+  void _openEmail(EmailItem? email) {
+    setState(() {
+      _uri = email?.id ?? '';
+      _images = [];
+      _document++;
+      _stylesheet = MdStyleSheet.fromJson(json: email?.style);
+    });
+    _subject.text = email?.subject ?? '';
+    _setText(email?.markdown ?? '');
+    _redraw();
+  }
+
+  /// With the cursor at the end - Undo takes no notice of text without one
+  void _setText(String text) {
+    _textEditingController.value = TextEditingValue(
+        text: text, selection: TextSelection.collapsed(offset: text.length));
+  }
+
+  void _redraw() => _controller?.update({
+        'data': _textEditingController.text,
+        'style': _stylesheet,
+        'images': _images
+      });
+
+  void _say(String message) {
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  /// {{name}} where the cursor is - or at the end
+  void _insertField(String name) {
+    final TextEditingValue value = _textEditingController.value;
+    final String field = '{{$name}}';
+    final bool placed = value.selection.start >= 0;
+    final int start = placed ? value.selection.start : value.text.length;
+    final int end = placed ? value.selection.end : value.text.length;
+    _textEditingController.value = TextEditingValue(
+        text: value.text.replaceRange(start, end, field),
+        selection: TextSelection.collapsed(offset: start + field.length));
+  }
+
+  /// Saves the email - whether it was
+  Future<bool> _saveEmail() async {
+    final String markdown = _textEditingController.text;
+    if (_subject.text.trim().isEmpty || markdown.trim().isEmpty) {
+      _say('An email needs a subject and some words');
+      return false;
+    }
+    final String id = _uri.isNotEmpty ? _uri : getUuid();
+    final MarkdownStyleSheet style = _stylesheet.markdownStyleSheet;
+    final result = await saveEmail({
+      'uri': id,
+      'kind': _kind!.value,
+      'subject': _subject.text.trim(),
+      'markdown': markdown,
+      'style': _stylesheet.toJson(),
+      'html': emailHtml(
+          markdown,
+          {
+            'p': style.p,
+            'h1': style.h1,
+            'h2': style.h2,
+            'h3': style.h3,
+            'h4': style.h4,
+            'blockquote': style.blockquote,
+            'code': style.code,
+            'th': style.tableHead,
+            'td': style.tableBody,
+          },
+          headAlign: style.tableHeadAlign),
+    }, {
+      // the pictures added since it was last saved
+      for (Map<String, dynamic> image in _images)
+        if (markdown.contains('(cache/${image['name']})'))
+          image['name']: image['key']
+    });
+    if (result.problem.isNotEmpty) {
+      _say(result.problem);
+      return false;
+    }
+    await _fetchEmails(select: id);
+    return true;
+  }
+
+  Future<void> _sendTest() async {
+    if (await _saveEmail()) _say(await testEmail(_uri));
+  }
+
+  Future<void> _deleteEmail() async {
+    if (_uri.isEmpty) {
+      _say("Nothing to delete - this email hasn't been saved");
+      return;
+    }
+    final bool sure = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Delete this email?'),
+            content: Text(previewSubject(_subject.text, _kind!)),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Keep')),
+              TextButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Delete')),
+            ],
+          ),
+        ) ??
+        false;
+    if (!sure || !mounted) return;
+    final bool deleted = await deleteEmail(_uri);
+    _say(deleted ? 'Deleted' : "Couldn't delete the email");
+    if (deleted) await _fetchEmails();
+  }
+
+  /// Above an email's words: which one, its subject and a test of it
+  Widget _emailHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      child: Column(
+        children: [
+          Row(children: [
+            Expanded(
+              child: DropdownButton<String>(
+                isExpanded: true,
+                value: _emails.any((email) => email.id == _uri) ? _uri : '',
+                items: [
+                  const DropdownMenuItem(value: '', child: Text('New email')),
+                  for (EmailItem email in _emails)
+                    DropdownMenuItem(
+                      value: email.id,
+                      child: Text(previewSubject(email.subject, _kind!),
+                          overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: (id) => _openEmail(
+                    _emails.where((email) => email.id == id).firstOrNull),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton.icon(
+              onPressed: _sendTest,
+              icon: const Icon(Icons.outgoing_mail),
+              label: const Text('Send me a test'),
+            ),
+          ]),
+          TextField(
+            controller: _subject,
+            decoration: const InputDecoration(labelText: 'Subject'),
+            textCapitalization: TextCapitalization.sentences,
+            onChanged: (_) => _redraw(),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -133,6 +296,8 @@ class _MarkdownFormState extends State<MarkdownForm> {
     _preview?.cancel();
     // Clean up the focus node when the Form is disposed.
     _textEditingController.dispose();
+    _history.dispose();
+    _subject.dispose();
     super.dispose();
   }
 
@@ -142,70 +307,20 @@ class _MarkdownFormState extends State<MarkdownForm> {
   Timer? _preview;
   String _previewed = '';
 
-  void _lastCharacter() {
-    final text = _textEditingController.text;
-    if (text != _previewed) {
-      _preview?.cancel();
-      _preview = Timer(const Duration(milliseconds: 250), () {
-        if (!mounted) return;
-        _previewed = text;
-        try {
-          _controller
-              ?.update({'data': text, 'style': _stylesheet, 'images': _images});
-        } catch (e) {
-          developer.log('Markdown preview update error: ${e.toString()}',
-              name: 'error');
-        }
-      });
-    }
-    final selection = _textEditingController.selection;
-    if (text.isEmpty || !selection.isCollapsed || selection.end <= 0) {
-      return;
-    }
-    String lastCharacter = text.characters.elementAt(selection.end - 1);
-    if (lastCharacter == " " ||
-        _buffer.isEmpty ||
-        lastCharacter == '\n' ||
-        lastCharacter == '\t') {
-      // the undo buffer: one entry for each new word, up to 100
-      addToBuffer(text: text);
-    }
-  }
-
-  Map<String, dynamic> textStyle = {
-    'color': Colors.blue,
-    'fontSize': 24,
-    'fontWeight': FontWeight.bold,
-    'fontStyle': FontStyle.normal,
-  };
-
-  void addToBuffer({String? text}) {
-    text ??= _textEditingController.text;
-    setState(() {
-      _buffer.insert(0, text!);
-      if (_buffer.length == 101) {
-        _buffer.removeAt(100);
-        _bufferIndex = 0;
+  void _textChanged() {
+    final String text = _textEditingController.text;
+    if (text == _previewed) return;
+    _preview?.cancel();
+    _preview = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      _previewed = text;
+      try {
+        _redraw();
+      } catch (e) {
+        developer.log('Markdown preview update error: ${e.toString()}',
+            name: 'error');
       }
     });
-    _controller
-        ?.update({'data': text, 'style': _stylesheet, 'images': _images});
-  }
-
-  Map<String, dynamic> mdStyle = {
-    'caption': 'body',
-    'attribute': 'p',
-    'textStyle': {
-      'color': Colors.blue,
-      'fontSize': 24,
-      'fontWeight': FontWeight.bold,
-      'fontStyle': FontStyle.normal,
-    }
-  };
-  List<Map<String, dynamic>> msStyles = [];
-
-  Future<bool> dataFromDatabase() async {
-    return true;
   }
 
   /// portraitView is a simple editor to allow the users to input markdown
@@ -213,37 +328,63 @@ class _MarkdownFormState extends State<MarkdownForm> {
 
   onUpdate(dynamic arg) {
     setState(() => _hidden = !_hidden);
+    _redraw(); // with the styles as they've been set
   }
 
   onCodePressed() {
     setState(() => _code = !_code);
   }
 
-  onRemovePressed() {
-    /// Have to send the removed date to api and remove the item from MarkdownItems[]
+  /// Removes the item being edited from the page, once the user's sure
+  onRemovePressed() async {
+    if (_kind != null) return _deleteEmail();
+    if (_uri.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text("Nothing to delete - this isn't published yet")));
+      return;
+    }
+    final bool sure = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Delete this item?'),
+            content: const Text('It will be removed from the page.'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Keep')),
+              TextButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Delete')),
+            ],
+          ),
+        ) ??
+        false;
+    if (!sure || !mounted) return;
+    final bool deleted = await deleteMarkdownItem(widget.dataType, _uri);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(deleted ? 'Deleted' : "Couldn't delete the item")));
+    // the page fetches what's left (or its welcome) and the drawer goes back
+    // to its tiles
+    if (deleted) _controller.reload();
   }
 
+  /// A new page: the editor is cleared (Undo brings the old text back) and
+  /// the next upload is a new item, not an update of the one that was open
   onAddPressed() {
-    /// Clear Markdown markdown and add new MarkdownItem() to MarkdownItems[]
-  }
-
-  onUndoPressed() {
-    if (_bufferIndex < _buffer.length) {
-      _bufferIndex++;
-      setState(() => _textEditingController.value =
-          TextEditingValue(text: _buffer[_bufferIndex]));
-    }
-  }
-
-  onRedoPressed() {
-    if (_bufferIndex > 0) {
-      _bufferIndex--;
-      setState(() => _textEditingController.value =
-          TextEditingValue(text: _buffer[_bufferIndex]));
-    }
+    _uri = '';
+    _images = [];
+    setState(() => _stylesheet = MdStyleSheet());
+    _subject.clear();
+    _textEditingController.clear();
+    _controller?.update({'data': '', 'style': _stylesheet, 'images': _images});
   }
 
   onUploadPressed() async {
+    if (_kind != null) {
+      if (await _saveEmail()) _say('Saved');
+      return;
+    }
     String data = _textEditingController.text;
     Map<String, dynamic> markdownItem =
         {}; // = MarkdownItem(heading: 'Heading', subheading: 'Subheading');
@@ -265,7 +406,8 @@ class _MarkdownFormState extends State<MarkdownForm> {
 
       final title = RegExp(r'#\s*(.*)');
       final match = title.allMatches(data);
-      markdownItem['url'] = getUuid();
+      // the server's item id - the one being edited, or a new one
+      markdownItem['uri'] = _uri.isNotEmpty ? _uri : getUuid();
       markdownItem['heading'] = ' ';
       markdownItem['subheading'] = ' ';
       markdownItem['images'] = [];
@@ -305,7 +447,18 @@ class _MarkdownFormState extends State<MarkdownForm> {
         }
         markdownItem['images'] = images;
       }
-      await postMarkdownItem(widget.uri, widget.dataType, markdownItem);
+      String result =
+          await postMarkdownItem(_uri, widget.dataType, markdownItem);
+      // published again from here updates it, not adds another
+      if (result == 'OK') {
+        _uri = markdownItem['uri'];
+        await _controller.refreshItems(select: _uri);
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(result == 'OK'
+              ? 'Published - restart or revisit the page to see it'
+              : result)));
     }
   }
 
@@ -321,6 +474,8 @@ class _MarkdownFormState extends State<MarkdownForm> {
               padding: const EdgeInsets.all(8.0),
               child: Center(
                 child: TextField(
+                  key: ValueKey(_document),
+                  undoController: _history,
                   decoration: InputDecoration(
                     hintText:
                         "Enter Markdown - use the Markdown help from the overflow options menu...",
@@ -363,7 +518,7 @@ class _MarkdownFormState extends State<MarkdownForm> {
         child: Center(
           child: SingleChildScrollView(
             child: MarkdownBody(
-              data: data,
+              data: tidyMarkdown(data),
               imageBuilder: (Uri uri, String? title, String? alt) =>
                   imageBuilder(uri, title, alt),
               styleSheet: _stylesheet.markdownStyleSheet,
@@ -384,7 +539,7 @@ class _MarkdownFormState extends State<MarkdownForm> {
               onTap: () async {
                 debugPrint('Admin Option: ${e['text']}');
                 if (e['value'] == 'help') {
-                  setState(() {});
+                  _showHelp();
                 } else if (e['value'] == 'imageLeft') {
                   insertImage(orientation: 'left');
                 } else if (e['value'] == 'imageCentre') {
@@ -405,7 +560,8 @@ class _MarkdownFormState extends State<MarkdownForm> {
 
     if (kIsWeb) {
       return ScreensAppBarBottom(
-        prompt: 'Markdown - ${widget.dataType}',
+        heading: _kind?.title ??
+            (widget.dataType == 'home' ? 'Edit Home page' : 'Edit Shop page'),
         showAction: false, //true,
         overflowPrompts: [
           'Markdown help',
@@ -427,28 +583,41 @@ class _MarkdownFormState extends State<MarkdownForm> {
               size: 30, color: Color.fromRGBO(22, 20, 20, 1)),
         ],
         overflowMethods: [
-          () => setState(() {}),
+          _showHelp,
           () => insertImage(orientation: 'left'),
           () => insertImage(orientation: 'centre'),
           () => insertImage(orientation: 'right'),
           () => setState(() => _hidden = false)
         ], // _expanded ? [addMember, editGroup] : [addGroup],
         showOverflow: true,
-        actionButtons: getActionsButtons(
-          code: _code,
-          buffer: _buffer,
-          overflow: overflow,
-          addPressed: onAddPressed,
-          removePressed: onRemovePressed,
-          bufferIndex: _bufferIndex,
-          codePressed: onCodePressed,
-          undoPressed: onUndoPressed,
-          redoPressed: onRedoPressed,
-          uploadPressed: onUploadPressed,
-        ),
+        actionButtons: [
+          if (_kind != null)
+            PopupMenuButton<String>(
+              tooltip: 'Insert a field',
+              icon: const Icon(Icons.data_object),
+              onSelected: _insertField,
+              itemBuilder: (context) => [
+                for (MapEntry<String, String> field in _kind!.fields.entries)
+                  PopupMenuItem(value: field.key, child: Text(field.value)),
+              ],
+            ),
+          ...getActionsButtons(
+            code: _code,
+            history: _history,
+            uploadHint: _kind == null ? 'Publish' : 'Save',
+            addPressed: onAddPressed,
+            removePressed: onRemovePressed,
+            uploadPressed: onUploadPressed,
+          ),
+        ],
         update: false,
         textColor: DrivesColours.current.ink,
-        content: portraitView(),
+        content: _kind == null
+            ? portraitView()
+            : Column(children: [
+                _emailHeader(),
+                Expanded(child: portraitView()),
+              ]),
       );
     } else {
       return Scaffold(
@@ -473,12 +642,8 @@ class _MarkdownFormState extends State<MarkdownForm> {
           toolbarHeight: 40,
           actions: getActionsButtons(
             code: _code,
-            buffer: _buffer,
-            overflow: overflow,
-            bufferIndex: _bufferIndex,
-            codePressed: onCodePressed,
-            undoPressed: onUndoPressed,
-            redoPressed: onRedoPressed,
+            history: _history,
+            uploadHint: 'Publish',
             uploadPressed: onUploadPressed,
           ),
         ),
@@ -496,50 +661,42 @@ class _MarkdownFormState extends State<MarkdownForm> {
   /// and the rotation is in radians atm.
 
   Future<void> insertImage({String orientation = 'centre'}) async {
+    final int had = _images.length;
     await loadImage(-1);
+    if (_images.length == had) return; // none chosen
     _images.last['orientation'] = orientation;
-    final text = _textEditingController.text;
-    final selection = _textEditingController.selection;
-    int start = selection.baseOffset;
-    if (start < 0) start = text.length;
-    addToBuffer(text: text);
-    final insertion =
+    final TextEditingValue value = _textEditingController.value;
+    final bool placed = value.selection.start >= 0;
+    final int start = placed ? value.selection.start : value.text.length;
+    final int end = placed ? value.selection.end : value.text.length;
+    final String insertion =
         '![alt image:${_images.length} caption="image ${_images.length}" align="$orientation" width="200" rotation="0" ](cache/${_images.last['name'] ?? ' '})';
-    final newText = text.replaceRange(
-      selection.start,
-      selection.end,
-      insertion,
-    );
     _textEditingController.value = TextEditingValue(
-        text: newText,
+        text: value.text.replaceRange(start, end, insertion),
         selection: TextSelection.collapsed(offset: start + insertion.length));
-    addToBuffer();
   }
 
-  removeMarkdownItem(int index) async {
-    await deleteMarkdownItem(widget.dataType, widget.uri);
-    setState(() {});
-  }
-
-  newMarkdownItem(String mdData) async {
-    final Map<String, dynamic> data;
-    data = await shredMarkdown(markdown: mdData);
-    MdStyleSheet stylesheet = MdStyleSheet();
-    _markdownData = {
-      'markdown': mdHelp,
-      'heading': data['heading'],
-      'subheading': data['subheading'],
-      'images': data['images'],
-      'style': stylesheet.toJson(),
-    };
-  }
-
-  Future<void> onDelete() async {
-    newMarkdownItem(mdData);
-    setState(() {
-      _controller = null;
-    });
-    return;
+  Future<void> _showHelp() async {
+    // after the menu has closed
+    await Future.delayed(const Duration(milliseconds: 300));
+    final String help = await rootBundle.loadString('assets/markdown/help.md');
+    if (!mounted) return;
+    await showDialog(
+      context: context,
+      builder: (context) => PointerInterceptor(
+        child: AlertDialog(
+          content: SizedBox(
+            width: 520,
+            child: SingleChildScrollView(child: MarkdownBody(data: help)),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close')),
+          ],
+        ),
+      ),
+    );
   }
 
   /// Handling images:

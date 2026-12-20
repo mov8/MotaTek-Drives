@@ -2,16 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '/models/other_models.dart';
 import '/constants.dart';
-import '/classes/classes.dart';
 import '/services/services.dart';
 import '/helpers/edit_helpers.dart';
-import 'dart:developer' as developer;
+import '/theme.dart';
+import '/helpers/log.dart' as developer;
 
-/// InviteMember handles the adding of a new member to a group there are 2 options:
+/// InviteMember invites someone to a group. A group's members are Drives
+/// users, so there are 2 options:
 ///   The invitee is already registered
-///     InviteMember adds member to the Group class to be sent to API on confirmed update
-///   The invitee is new
-///     InviteMember sends an invitation email to the prospective member
+///     InviteMember adds them to the Group, to be sent to the API when the
+///     group is saved - the API then emails them an invitation to the group
+///     and leaves them a message in Drives as a record of it
+///   The invitee has no account yet
+///     InviteMember emails them an invitation to register and join the group
 
 class InviteMember extends StatefulWidget {
   final Function(GroupMember?)? onInvite;
@@ -19,360 +22,154 @@ class InviteMember extends StatefulWidget {
   final Function(bool)? onAddMemer;
   final Group group;
   final bool addMember;
-  final Color color;
-  final double elevation;
   const InviteMember(
       {super.key,
       required this.group,
       this.onInvite,
       this.onCancel,
       this.onAddMemer,
-      this.addMember = false,
-      this.color = Colors.white,
-      this.elevation = 5});
+      this.addMember = false});
   @override
   State<InviteMember> createState() => _InviteMemberState();
 }
 
 class _InviteMemberState extends State<InviteMember> {
-  final List<String> _dropdownOptions = [];
-  List<bool> _fieldStates = [false, false, false];
-  late AutoCompleteAsyncController _controller1;
-  late TextEditingController _controller2;
-  late TextEditingController _controller3;
-  late FocusNode _focusNode1;
-  late FocusNode _focusNode2;
+  final TextEditingController _email = TextEditingController();
+  final TextEditingController _forename = TextEditingController();
+  final TextEditingController _surname = TextEditingController();
   GroupMember newMember = GroupMember(forename: '', surname: '');
-  late GroupMemberState _groupMemberState;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller1 = AutoCompleteAsyncController();
-    _controller2 = TextEditingController();
-    _controller3 = TextEditingController();
-    _focusNode1 = FocusNode();
-    _focusNode2 = FocusNode();
-    _groupMemberState = GroupMemberState.none;
-    WidgetsBinding.instance
-        .addPostFrameCallback((_) => _controller1.setFocus());
-  }
+  bool _isNew = false; // no account: their name, then an emailed invitation
+  bool _busy = false;
 
   @override
   void dispose() {
-    _controller2.dispose();
-    _controller3.dispose();
-    _focusNode1.dispose();
-    _focusNode2.dispose();
+    _email.dispose();
+    _forename.dispose();
+    _surname.dispose();
     super.dispose();
   }
 
-  Widget suffix(List<bool> fieldStates) {
-    if (!fieldStates[2]) {
-      return Padding(
-        padding: EdgeInsetsGeometry.fromLTRB(0, 0, 5, 0),
-        child: InkWell(
-          radius: 33,
-          onTap: () => cancelInvite(),
-          child: Icon(
-            Icons.cancel_outlined,
-            size: 30,
-            color: Colors.redAccent,
+  bool get _ready =>
+      !_busy &&
+      emailRegex.hasMatch(_email.text.trim()) &&
+      (!_isNew ||
+          (_forename.text.trim().isNotEmpty &&
+              _surname.text.trim().isNotEmpty));
+
+  /// The tick: a Drives user is added to the group. Anyone else is asked
+  /// their name, and the tick then emails them an invitation.
+  Future<void> invite() async {
+    if (!_ready) return;
+    String email = _email.text.trim();
+    setState(() => _busy = true);
+    // (taken now - adding them rebuilds the tile, and this widget with it)
+    ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    void say(String message) =>
+        messenger.showSnackBar(SnackBar(content: Text(message)));
+    String problem = '';
+    if (_isNew) {
+      newMember
+        ..email = email
+        ..forename = _forename.text.trim()
+        ..surname = _surname.text.trim();
+      if (await sendInvitation()) {
+        say('Invitation emailed to $email - save the group to keep it.');
+        widget.onInvite?.call(newMember);
+      } else {
+        problem = "The invitation couldn't be sent - please try again.";
+      }
+    } else {
+      var known = await checkEmail(email: email);
+      if (known == null) {
+        problem = "Drives can't be reached - check your connection.";
+      } else if (known.registered) {
+        GroupMember member = await getUserByEmail(email);
+        if (member.userId.isEmpty) {
+          problem = "Couldn't fetch their details - please try again.";
+        } else {
+          say('${member.forename} ${member.surname} will be invited by email '
+              'and message when you save the group.'.trim());
+          widget.onInvite?.call(member);
+        }
+      } else {
+        _isNew = true;
+      }
+    }
+    if (problem.isNotEmpty) say(problem);
+    if (mounted) setState(() => _busy = false);
+  }
+
+  void cancelInvite() => widget.onCancel?.call(true);
+
+  Widget _buttons() => Row(mainAxisSize: MainAxisSize.min, children: [
+        if (_ready)
+          IconButton(
+            tooltip: 'Invite',
+            icon: const Icon(Icons.check_circle_outline, size: 30),
+            onPressed: invite,
           ),
+        IconButton(
+          tooltip: 'Cancel',
+          icon: const Icon(Icons.cancel_outlined,
+              size: 30, color: Colors.redAccent),
+          onPressed: cancelInvite,
         ),
-      );
-    } else if ([GroupMemberState.complete, GroupMemberState.registered]
-        .contains(_groupMemberState)) {
-      return SizedBox(
-        width: 82,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            Padding(
-              padding: EdgeInsetsGeometry.fromLTRB(0, 0, 5, 0),
-              child: InkWell(
-                radius: 33,
-                onTap: () => invite(),
-                child: Icon(Icons.check_circle_outline, size: 30),
-              ),
-            ),
-            Padding(
-              padding: EdgeInsetsGeometry.fromLTRB(0, 0, 5, 0),
-              child: InkWell(
-                radius: 33,
-                onTap: () => cancelInvite(),
-                child: Icon(
-                  Icons.cancel_outlined,
-                  size: 30,
-                  color: Colors.redAccent,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    } else {
-      return IconButton(
-        onPressed: () => cancelInvite,
-        icon: Icon(Icons.check_circle_outline),
-      );
-    }
-  }
+      ]);
 
-  invite() async {
-    if (_groupMemberState == GroupMemberState.complete) {
-      await sendInvitation();
-      if (widget.onInvite != null) {
-        widget.onInvite!(newMember);
-      }
-      setState(() => clearData(cancel: false));
-    } else {
-      if (widget.onInvite != null) {
-        widget.onInvite!(newMember);
-      }
-    }
-  }
-
-  cancelInvite() {
-    if (widget.onCancel != null) {
-      widget.onCancel!(true);
-    }
-  }
+  Widget _name(TextEditingController controller, String label,
+          {required bool last}) =>
+      TextField(
+        controller: controller,
+        autofocus: !last,
+        keyboardType: TextInputType.name,
+        textCapitalization: TextCapitalization.words,
+        textInputAction: last ? TextInputAction.done : TextInputAction.next,
+        style: formTextStyle,
+        onChanged: (_) => setState(() {}),
+        onSubmitted: (_) => last ? invite() : null,
+        decoration: formDecoration(label),
+      );
 
   @override
   Widget build(BuildContext context) {
-    if (newMember.email.isEmpty) {
-      try {
-        _focusNode1.requestFocus();
-      } catch (e) {
-        developer.log('InviteMember().build() _focusNode1.requestFocus()',
-            name: 'error');
-      }
-    }
     return Card(
-      elevation: widget.elevation,
-      surfaceTintColor: widget.color,
-      child: ListTile(
-        title: Text(
-          "Email address of person to invite",
-          style: textStyle(context: context, color: Colors.black, size: 2),
-        ),
-        subtitle: Column(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(
-              padding: EdgeInsetsGeometry.fromLTRB(0, 0, 0, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 1,
-                        child: Padding(
-                          padding: EdgeInsetsGeometry.fromLTRB(0, 20, 0, 0),
-                          child: AutocompleteAsync(
-                            controller: _controller1,
-                            options: _dropdownOptions,
-                            inputFormatters: [LowerCaseTextFormatter()],
-                            searchLength: 1,
-                            style: textStyle(
-                                context: context, color: Colors.black, size: 2),
-                            decoration: InputDecoration(
-                              border: OutlineInputBorder(),
-                              hintText: 'Enter users email address',
-                              hintStyle: hintStyle(context: context),
-                              labelText: 'Email address',
-                              labelStyle: labelStyle(context: context),
-                              suffixIcon: suffix(_fieldStates),
-                            ),
-                            keyboardType: TextInputType.emailAddress,
-                            onSelect: (chosen) async {
-                              _groupMemberState = GroupMemberState.registered;
-                              if (await addMemberFromApi(email: chosen)) {
-                                newMember.email = chosen;
-                                setState(() => _groupMemberState =
-                                    GroupMemberState.registered);
-                              }
-                            },
-                            onChange: (text) {
-                              newMember.email = text;
-                              dataComplete();
-                            },
-                            onUpdateOptionsRequest: (query) =>
-                                getDropdownItems(query),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  //     GroupMemberState.added
-                  if (![GroupMemberState.none, GroupMemberState.registered]
-                      .contains(_groupMemberState)) ...[
-                    SizedBox(height: 20),
-                    Row(
-                      children: [
-                        Expanded(
-                          flex: 1,
-                          child: TextFormField(
-                            focusNode: _focusNode2,
-                            readOnly: _groupMemberState ==
-                                GroupMemberState.registered,
-                            keyboardType: TextInputType.name,
-                            controller: _controller2,
-                            textInputAction: TextInputAction.next,
-                            textCapitalization: TextCapitalization.words,
-                            decoration: InputDecoration(
-                              border: OutlineInputBorder(),
-                              hintText: "Enter forename",
-                              hintStyle: hintStyle(context: context),
-                              labelText: 'Forename',
-                              labelStyle: labelStyle(context: context, size: 3),
-                              suffixIcon: Icon(_fieldStates[0]
-                                  ? Icons.check_circle_outline
-                                  : Icons.star_outline),
-                            ),
-                            style: textStyle(
-                                context: context, size: 2, color: Colors.black),
-                            autovalidateMode:
-                                AutovalidateMode.onUserInteraction,
-                            onChanged: (text) {
-                              newMember.forename = text;
-                              dataComplete();
-                            },
-                          ),
-                        ),
-                        SizedBox(width: 10),
-                        Expanded(
-                          flex: 1,
-                          child: TextFormField(
-                            autofocus: true,
-                            keyboardType: TextInputType.name,
-                            readOnly: _groupMemberState ==
-                                GroupMemberState.registered,
-                            textInputAction: TextInputAction.done,
-                            controller: _controller3,
-                            textCapitalization: TextCapitalization.words,
-                            decoration: InputDecoration(
-                              border: OutlineInputBorder(),
-                              hintText: "Enter surname",
-                              hintStyle: hintStyle(context: context),
-                              labelText: 'Surname',
-                              labelStyle: labelStyle(context: context, size: 3),
-                              suffixIcon: Icon(_fieldStates[1]
-                                  ? Icons.check_circle_outline
-                                  : Icons.star_outline),
-                            ),
-                            style: textStyle(
-                                context: context, size: 2, color: Colors.black),
-                            autovalidateMode:
-                                AutovalidateMode.onUserInteraction,
-                            onChanged: (text) {
-                              newMember.surname = text;
-                              dataComplete();
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ],
-              ),
+            const Text('Email address of person to invite',
+                style: TextStyle(fontSize: 18)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _email,
+              autofocus: true,
+              keyboardType: TextInputType.emailAddress,
+              autocorrect: false,
+              inputFormatters: [LowerCaseTextFormatter()],
+              textInputAction: TextInputAction.done,
+              style: formTextStyle,
+              // another address: look it up afresh
+              onChanged: (_) => setState(() => _isNew = false),
+              onSubmitted: (_) => invite(),
+              decoration:
+                  formDecoration('Email address', suffixIcon: _buttons()),
             ),
+            if (_isNew) ...[
+              const SizedBox(height: 12),
+              const Text(
+                  "They aren't a Drives user yet. Add their name and tap the "
+                  'tick to email them an invitation.',
+                  style: TextStyle(fontSize: 16)),
+              const SizedBox(height: 12),
+              _name(_forename, 'Forename', last: false),
+              const SizedBox(height: 12),
+              _name(_surname, 'Surname', last: true),
+            ],
           ],
         ),
       ),
     );
-  }
-
-  bool dataComplete() {
-    bool update = false;
-    bool complete = false;
-
-    _groupMemberState =
-        _fieldStates[2] ? _groupMemberState : GroupMemberState.none;
-
-    if (_groupMemberState == GroupMemberState.isNew) {
-      update = _fieldStates[0] != newMember.forename.length > 2;
-      _fieldStates[0] = newMember.forename.length > 2;
-      update = update || (_fieldStates[1] != newMember.surname.length > 2);
-      _fieldStates[1] = newMember.surname.length > 2;
-    }
-    update = true;
-
-    /// Email address status:
-    /// doesn't match regex not a valid email yet
-    /// _dropdownOptions.empty()
-    ///   if _hasDroppeddown = newUser
-    ///   else could have selected own email from keyboard - have to check if on API
-    /// _dropdownOptions.contains(email) = a user
-    /// _dropdownOptions.notEmpty email not complete
-    ///
-
-    if (_groupMemberState == GroupMemberState.none) {
-      _fieldStates[2] = emailRegex.hasMatch(newMember.email);
-
-      if (_fieldStates[2]) {
-        if (_dropdownOptions.contains(newMember.email)) {
-          _groupMemberState = GroupMemberState.registered;
-          _fieldStates[0] = true;
-          _fieldStates[1] = true;
-          _dropdownOptions.clear();
-          addMemberFromApi(email: newMember.email);
-          FocusManager.instance.primaryFocus?.unfocus();
-        } else if (_dropdownOptions
-            .where((em) => em.startsWith(newMember.email))
-            .toList()
-            .isEmpty) {
-          _groupMemberState = GroupMemberState.isNew;
-          _fieldStates[0] = false;
-          _fieldStates[1] = false;
-        }
-        update = true;
-      } else {}
-    }
-    complete = _fieldStates[0] && _fieldStates[1] && _fieldStates[2];
-    if (update) {
-      if (_groupMemberState == GroupMemberState.isNew && complete) {
-        _groupMemberState = GroupMemberState.complete;
-      }
-      setState(() {});
-    }
-    return complete;
-  }
-
-  Future<bool> addMemberFromApi({required String email}) async {
-    if (_groupMemberState == GroupMemberState.registered) {
-      _groupMemberState = GroupMemberState.added;
-      await getUserByEmail(email).then((newMember) {
-        if (widget.onInvite != null) {
-          widget.onInvite!(newMember);
-        }
-      });
-      _fieldStates = [true, true, true];
-      _controller2.text = newMember.forename;
-      _controller3.text = newMember.surname;
-      return true;
-    } else {
-      return false;
-    }
-  }
-
-  clearData({bool cancel = false}) {
-    _groupMemberState = GroupMemberState.complete;
-    _controller2.clear;
-    _controller3.clear;
-    _fieldStates = [false, false, false];
-    if (cancel && widget.onCancel != null) {
-      widget.onCancel!(true);
-    }
-  }
-
-  getDropdownItems(String query) async {
-    _dropdownOptions.clear();
-    if (query.isNotEmpty) {
-      _dropdownOptions.addAll(await getApiOptions(value: query));
-    }
   }
 
   Future<bool> sendInvitation() async {
@@ -387,8 +184,11 @@ class _InviteMemberState extends State<InviteMember> {
       "email": newMember.email,
       "phone": newMember.phone,
     };
-    sent = await putIntroduced(inviteeData);
-    _groupMemberState = GroupMemberState.added;
+    try {
+      sent = await putIntroduced(inviteeData);
+    } catch (e) {
+      developer.log('sendInvitation(): ${e.toString()}', name: 'error');
+    }
     return sent;
   }
 }

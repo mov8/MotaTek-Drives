@@ -12,7 +12,7 @@
 // installation ID registration (register/onRegistered) - a move for when
 // sending to those is settled.
 import 'dart:convert';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:universal_io/io.dart';
@@ -40,6 +40,20 @@ Future<bool> _allowed(FirebaseMessaging messaging, {bool ask = false}) async {
 }
 
 Future<bool> supported() async => await _messaging() != null;
+
+/// A phone can be asked as soon as someone's logged in. (Once refused,
+/// Android stops asking.)
+Future<bool> turnOnByItself() => supported();
+
+Future<bool> needsAClick() async => false;
+
+/// Calls handle with the text of each push that arrives while Drives is on
+/// screen - Android shows no notification for those
+Future<void> listen(void Function(String text) handle) async {
+  if (await _messaging() == null) return;
+  FirebaseMessaging.onMessage
+      .listen((push) => handle(push.notification?.body ?? ''));
+}
 
 Future<String?> current() async {
   FirebaseMessaging? messaging = await _messaging();

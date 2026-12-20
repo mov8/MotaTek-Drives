@@ -1,19 +1,22 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import '/classes/screens_appbar.dart';
+import '/theme.dart';
 
 /// What a page shows when it has nothing to list, or the user has to log in
-/// first - the whole screen on a phone, the whole SideDrawer on the web. The
-/// image fills the space, darkened so the message overlaid on it reads, with
-/// an optional button under the message, e.g. to log in.
+/// first - the whole screen on a phone, the whole SideDrawer on the web: an
+/// icon, a heading and a few words, with an optional button, e.g. to log in.
 class PageEmptyView extends StatelessWidget {
-  final String image;
+  final IconData icon;
+  final String heading;
   final List<String> lines;
   final String? buttonLabel;
   final VoidCallback? onButton;
 
   const PageEmptyView({
     super.key,
-    required this.image,
+    required this.icon,
+    required this.heading,
     required this.lines,
     this.buttonLabel,
     this.onButton,
@@ -21,78 +24,76 @@ class PageEmptyView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const TextStyle style = TextStyle(fontSize: 22, color: Colors.white);
-    return ImageBackdrop(
-      image: image,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (String line in lines) ...[
-              Text(line, style: style),
-              const SizedBox(height: 15),
-            ],
-            if (buttonLabel != null) ...[
-              const SizedBox(height: 15),
-              Center(
-                child: ActionChip(
-                  label: Text(buttonLabel!, style: style),
+    final Color ink = DrivesColours.current.ink;
+    return SizedBox.expand(
+      child: ColoredBox(
+        color: DrivesColours.current.brand,
+        child: PageNotice(
+          icon: icon,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(heading,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      fontSize: 24, fontWeight: FontWeight.bold, color: ink)),
+              const SizedBox(height: 14),
+              for (String line in lines) ...[
+                Text(line,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 18, color: ink)),
+                const SizedBox(height: 12),
+              ],
+              if (buttonLabel != null) ...[
+                const SizedBox(height: 8),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(52),
+                      textStyle: const TextStyle(fontSize: 20)),
                   onPressed: onButton,
-                  backgroundColor: Colors.blue,
+                  child: Text(buttonLabel!),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// An image filling the space, darkened so white text reads over it - behind
-/// a page with nothing of its own to show
-class ImageBackdrop extends StatelessWidget {
-  final String image;
+/// A large icon over [child], on a white card
+class PageNotice extends StatelessWidget {
+  final IconData icon;
   final Widget child;
 
-  const ImageBackdrop({super.key, required this.image, required this.child});
+  const PageNotice({super.key, required this.icon, required this.child});
 
   @override
   Widget build(BuildContext context) {
-    return Stack(fit: StackFit.expand, children: [
-      Image.asset(image, fit: BoxFit.cover),
-      DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Colors.black.withValues(alpha: 0.5), // Light shadow top
-              Colors.black.withValues(alpha: 0.7), // Dark contrast bottom
-            ],
-          ),
-        ),
+    return FormCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 8),
+          Icon(icon, size: 72, color: DrivesColours.current.brand),
+          const SizedBox(height: 12),
+          child,
+        ],
       ),
-      child,
-    ]);
+    );
   }
 }
 
-/// Markdown in white, to read over an ImageBackdrop
-MarkdownStyleSheet onImageStyleSheet(BuildContext context) {
-  ThemeData theme = Theme.of(context);
+/// Markdown on a PageNotice
+MarkdownStyleSheet noticeStyleSheet(BuildContext context) {
+  final ThemeData theme = Theme.of(context);
+  final Color ink = DrivesColours.current.ink;
   return MarkdownStyleSheet.fromTheme(theme.copyWith(
-          textTheme: theme.textTheme
-              .apply(bodyColor: Colors.white, displayColor: Colors.white)))
+          textTheme: theme.textTheme.apply(bodyColor: ink, displayColor: ink)))
       .copyWith(
-    p: const TextStyle(fontSize: 18, color: Colors.white),
-    listBullet: const TextStyle(fontSize: 18, color: Colors.white),
-    blockquote: const TextStyle(fontSize: 18, color: Colors.white),
-    blockquoteDecoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(4)),
-    horizontalRuleDecoration: const BoxDecoration(
-        border: Border(top: BorderSide(color: Colors.white70, width: 1))),
+    p: TextStyle(fontSize: 18, color: ink),
+    listBullet: TextStyle(fontSize: 18, color: ink),
+    blockquote: TextStyle(fontSize: 18, color: ink),
   );
 }

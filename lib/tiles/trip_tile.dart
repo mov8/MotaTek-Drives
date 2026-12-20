@@ -73,7 +73,7 @@ class _TripTileState extends State<TripTile> {
           widget.onExpand!(widget.index);
         }
       } else if (_trip != null) {
-        MapService().showPublishedTrip(null);
+        MapService().hidePublishedTrip(_trip!);
       }
     } catch (e) {
       debugPrint('Error tripTile expandChange: ${e.toString()} ');
@@ -84,7 +84,8 @@ class _TripTileState extends State<TripTile> {
   void _showStart() {
     List start = widget.tripItem.startPoint;
     if (start.length >= 2) {
-      MapService().showInView(LatLng(start[1].toDouble(), start[0].toDouble()));
+      MapService()
+          .showPublishedAt(LatLng(start[1].toDouble(), start[0].toDouble()));
     }
   }
 
@@ -139,7 +140,6 @@ class _TripTileState extends State<TripTile> {
   Widget _description(TextTheme text) {
     String body = widget.tripItem.body.trim();
     return Card(
-      margin: const EdgeInsets.symmetric(vertical: 8),
       child: ExpansionTile(
         shape: const Border(),
         tilePadding: const EdgeInsets.symmetric(horizontal: 10),
@@ -196,7 +196,6 @@ class _TripTileState extends State<TripTile> {
             Row(
               children: [
                 Expanded(
-                  flex: 8,
                   child: Text(
                     'by: ${widget.tripItem.author}',
                     style: textStyle(
@@ -206,10 +205,12 @@ class _TripTileState extends State<TripTile> {
                     ),
                   ),
                 ),
-                Expanded(
-                  flex: 3,
+                // never broken in two, however narrow the screen
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
                   child: Text(
                     widget.tripItem.added,
+                    softWrap: false,
                     style: const TextStyle(
                       color: Colors.black,
                       fontSize: 12,
@@ -248,14 +249,10 @@ class _TripTileState extends State<TripTile> {
                   flex: 12,
                   child: Padding(
                     padding: EdgeInsetsGeometry.fromLTRB(0, 0, 0, 5),
-                    child: Text(
-                      widget.tripItem.score,
-                      style: textStyle(
-                        context: context,
-                        color: const Color.fromRGBO(255, 196, 0, 0.918),
-                        size: 1,
-                      ),
-                    ),
+                    // tap a star to rate it (those who've driven it)
+                    child: StarRating(
+                        onRatingChanged: changeRating,
+                        rating: widget.tripItem.rating),
                   ),
                 ),
                 Expanded(
@@ -344,13 +341,20 @@ class _TripTileState extends State<TripTile> {
   /// Kept only if they've driven it - otherwise they're told why
   Future<void> changeRating(value) async {
     if (widget.tripItem.uri.isNotEmpty) {
-      String? why = await putDriveRating(widget.tripItem.uri, value);
+      final RatingResult result =
+          await putDriveRating(widget.tripItem.uri, value);
       if (!mounted) return;
-      if (why != null) return cantRateDialog(context, why);
+      if (result.why != null) return cantRateDialog(context, result.why!);
       if (widget.onRatingChanged != null) {
         widget.onRatingChanged!(value, widget.index);
       }
-      setState(() => widget.tripItem.rating = value.toDouble());
+      // everyone's, now this one is in
+      setState(() {
+        widget.tripItem.rating = result.average;
+        widget.tripItem.scored = result.count;
+        widget.tripItem.score = toStars(rating: result.average);
+      });
+      MapService().tripRated(widget.tripItem.uri, result.average, result.count);
     }
   }
 

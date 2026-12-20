@@ -1,3 +1,4 @@
+import 'package:drives/classes/my_trip_item.dart';
 import 'package:drives/classes/planner_panel.dart';
 import 'package:drives/models/models.dart';
 import 'package:drives/services/planner_service.dart';
@@ -18,13 +19,31 @@ void main() {
 
     tearDown(() => Setup().jwt = '');
 
+    testWidgets('it starts and finishes where they are until they choose',
+        (tester) async {
+      Setup().jwt = 'a token';
+      PlannerService().refused(200);
+      await showPanel(tester);
+      expect(find.text('Current location'), findsNWidgets(2));
+      // a town chosen to start from: the finish follows it
+      PlannerService()
+          .chooseStart({'id': 'osm:1', 'name': 'Boston', 'county': 'Lincs'});
+      await tester.pump();
+      expect(find.text('Boston, Lincs'), findsOneWidget);
+      expect(find.text('Same as the start'), findsOneWidget);
+      PlannerService().startPlace = null;
+    });
+
     testWidgets('someone not logged in is told first', (tester) async {
       Setup().jwt = '';
       await showPanel(tester);
       expect(find.text('Log in to use Auto-route'), findsOneWidget);
       expect(find.widgetWithText(TextButton, 'Log in'), findsOneWidget);
-      TextField request = tester.widget(find.byType(TextField));
-      expect(request.enabled, isFalse);
+      // start, finish, hours, miles and the request
+      List<TextField> boxes =
+          tester.widgetList<TextField>(find.byType(TextField)).toList();
+      expect(boxes.length, 5);
+      expect(boxes.every((box) => box.enabled == false), isTrue);
       FilledButton plan = tester.widget(find.byWidgetPredicate(
           (widget) => widget is FilledButton && widget.onPressed == null));
       expect(plan.onPressed, isNull);
@@ -42,8 +61,80 @@ void main() {
     });
   });
 
+  test('what the API is sent for a place chosen', () {
+    expect(PlannerService.placeToSend({'id': 'osm:1', 'name': 'Boston'}),
+        {'id': 'osm:1'});
+    expect(PlannerService.placeToSend({'here': true, 'lat': 53.0}),
+        {'here': true});
+    expect(PlannerService.placeToSend({'loop': true}), {'loop': true});
+    expect(PlannerService.placeToSend('Skegness'), 'Skegness');
+    expect(PlannerService.placeToSend(null), isNull);
+  });
+
   testWidgets(
-      'a plan shows its overview and what was asked for; the guide and each '
+      "the suggested trip's words can be changed there, and another of its "
+      'places chosen to stop at', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2340);
+    addTearDown(tester.view.resetPhysicalSize);
+    CurrentTripItem trip = CurrentTripItem()
+      ..aiSuggestion = true
+      ..title = 'Fens loop'
+      ..subTitle = 'A quiet loop'
+      ..body = 'Leave Boston on the B road.';
+    addTearDown(CurrentTripItem.reset);
+    PlannerService planner = PlannerService();
+    planner.status = PlannerStatus.done;
+    planner.fields = {'interests': [], 'stops': []};
+    Map<String, dynamic> pub(String id, String name, double along) => {
+          'id': id,
+          'name': name,
+          'kind': 'pub',
+          'what': 'pub',
+          'lat': 53.0,
+          'lng': -0.1,
+          'along': along,
+        };
+    planner.result = {
+      'trip': {
+        'title': 'Fens loop',
+        'minutes': 60,
+        'km': 50,
+        'stops': [pub('a', 'Blue Bell Inn', 0.4)],
+        'choices': [pub('b', 'The Chequers', 0.5)],
+      }
+    };
+    await tester.pumpWidget(MaterialApp(
+        theme: drivesTheme(),
+        home: const Scaffold(
+            body: SingleChildScrollView(child: PlannerPanel()))));
+    await tester.pump();
+
+    await tester.enterText(
+        find.byKey(const Key('tripDetails')), 'Take the lanes to Langrick.');
+    expect(trip.body, 'Take the lanes to Langrick.');
+    // Auto-route wrote its own
+    expect(find.text('Write it for me'), findsNothing);
+
+    await tester.ensureVisible(find.text('Or stop instead (1)'));
+    await tester.tap(find.text('Or stop instead (1)'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('The Chequers'));
+    await tester.tap(find.text('The Chequers'));
+    await tester.pumpAndSettle();
+    expect(find.text('Stop here instead of Blue Bell Inn'), findsOneWidget);
+    // words changed by Auto-route show in the fields
+    trip.body = 'Rewritten for another stop.';
+    planner.refused(200);
+    planner.clearRefusal();
+    await tester.pump();
+    expect(find.text('Rewritten for another stop.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    planner.result = null;
+    planner.status = PlannerStatus.idle;
+  });
+
+  testWidgets(
+      'a plan shows its overview and what was asked for; each '
       "stop's story and sources open when wanted", (tester) async {
     tester.view.physicalSize = const Size(1080, 2340);
     addTearDown(tester.view.resetPhysicalSize);
@@ -127,16 +218,18 @@ void main() {
     expect(find.text('It was the local of 617 Squadron.'), findsNothing);
     expect(find.textContaining('B road through Langrick'), findsNothing);
 
+    // where it starts and ends, and a way to another route
+    expect(find.text('Current location'), findsOneWidget);
+    expect(find.text('Same as the start'), findsOneWidget);
+    expect(find.text('Try another route'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Blue Bell Inn'));
     await tester.tap(find.text('Blue Bell Inn'));
     await tester.pumpAndSettle();
     expect(find.text('It was the local of 617 Squadron.'), findsOneWidget);
     expect(find.text('Source: visitlincolnshire.com'), findsOneWidget);
     expect(find.text("Chosen because: The Dambusters' local"), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Guide to the drive'));
-    await tester.tap(find.text('Guide to the drive'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('B road through Langrick'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

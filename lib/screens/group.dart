@@ -6,7 +6,7 @@ import '/tiles/tiles.dart';
 import '/services/services.dart';
 import '/classes/classes.dart';
 import 'package:uuid/uuid.dart';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import '/theme.dart';
 
 class GroupForm extends StatefulWidget {
@@ -17,7 +17,6 @@ class GroupForm extends StatefulWidget {
 
 class _GroupFormState extends State<GroupForm> {
   late Future<bool> _dataLoaded;
-  GroupTileController? _activeController = GroupTileController();
   List<Group> groups = [];
   GroupActions _groupActions = GroupActions.none;
 
@@ -25,7 +24,11 @@ class _GroupFormState extends State<GroupForm> {
   bool edited = false;
 
   bool _changed = false;
-  bool _expanded = false;
+  // The open group's id. Every change redraws all the tiles, so each is told
+  // whether it's the open one - told only that one was, they all opened, each
+  // with a box to add a member
+  String _openId = '';
+  bool get _expanded => _openId.isNotEmpty;
   final List<Group> _dismissed = [];
   final List<Group> _unInvite = [];
 
@@ -42,48 +45,40 @@ class _GroupFormState extends State<GroupForm> {
 
   Future<bool> dataFromWeb() async {
     groups = await getManagedGroups();
-    for (int i = 0; i < groups.length; i++) {
-      _expanded = false;
-    }
     return true;
   }
 
-  expansionChanged(int index, bool expanded, GroupTileController controller) {
-    if (expanded) {
-      try {
-        _activeController?.contract();
-      } catch (_) {
-        debugPrint('Contract() failed');
-      }
-      setState(() {
-        _activeController = controller;
-        _expanded = true;
-      });
-    } else {
-      // closing open tile
-      setState(() {
-        _expanded = false;
-        _activeController = null;
-      });
-    }
+  void expansionChanged(String groupId, bool expanded) {
+    setState(() {
+      _openId = expanded ? groupId : '';
+      _groupActions = GroupActions.none;
+    });
   }
+
+  /// The one button at the top: a new group - or, with a group open, a new
+  /// member of it. None while one's being typed in.
+  List<Widget> _addButton() => [
+        if (_groupActions == GroupActions.none)
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: FilledButton.tonalIcon(
+              onPressed: _expanded ? addMember : addGroup,
+              icon: Icon(_expanded ? Icons.person_add : Icons.group_add),
+              label: Text(_expanded ? 'Add member' : 'New group'),
+            ),
+          ),
+      ];
 
   @override
   Widget build(BuildContext context) {
     if (kIsWeb) {
       return ScreensAppBarBottom(
+        heading: 'Groups I manage',
         prompt: 'Swipe left to remove ${_expanded ? 'member' : 'group'}',
         updateHeading: 'You have edited details.',
         update: _changed,
         showAction: _changed,
-        overflowIcons: _expanded
-            ? [Icon(Icons.person_add), Icon(Icons.edit)]
-            : [Icon(Icons.group_add)],
-        overflowPrompts: _expanded
-            ? ['Invite new member', 'Edit group name']
-            : ['Add group'],
-        overflowMethods: _expanded ? [addMember, editGroup] : [addGroup],
-        showOverflow: true,
+        actionButtons: _addButton(),
         textColor: DrivesColours.current.ink,
         updateMethod: (update) => upLoad(update: update),
         content: FutureBuilder<bool>(
@@ -129,14 +124,7 @@ class _GroupFormState extends State<GroupForm> {
           updateSubHeading: 'Save or Ignore changes',
           update: _changed,
           showAction: _changed,
-          overflowIcons: _expanded
-              ? [Icon(Icons.person_add), Icon(Icons.edit)]
-              : [Icon(Icons.group_add)],
-          overflowPrompts: _expanded
-              ? ['Invite new member', 'Edit group name']
-              : ['Add group'],
-          overflowMethods: _expanded ? [addMember, editGroup] : [addGroup],
-          showOverflow: true,
+          actionButtons: _addButton(),
           updateMethod: (update) => upLoad(update: update),
         ),
         body: FutureBuilder<bool>(
@@ -181,8 +169,11 @@ class _GroupFormState extends State<GroupForm> {
               child: GroupTile(
                 group: groups[idx],
                 controller: GroupTileController(),
-                actions: _groupActions,
+                actions: groups[idx].id == _openId
+                    ? _groupActions
+                    : GroupActions.none,
                 index: 0,
+                onRename: editGroup,
                 onEdit: (idx, update) {
                   if (update) {
                     _groupActions = GroupActions.none;
@@ -197,20 +188,25 @@ class _GroupFormState extends State<GroupForm> {
                   }
                   setState(() => _groupActions = GroupActions.none);
                 },
-                onExpand: (idx, value, controller) =>
-                    expansionChanged(idx, value, controller),
+                onExpand: (_, value, __) =>
+                    expansionChanged(groups[idx].id, value),
                 onDelete: (email) {
                   if (email.isNotEmpty) {
-                    _unInvite.add(Group(id: groups[0].id, name: email));
+                    _unInvite.add(Group(id: groups[idx].id, name: email));
                     setState(() => _changed = true);
                   } else {
-                    setState(() => groups.removeLast());
+                    // a new group that was cancelled
+                    setState(() {
+                      groups.removeLast();
+                      _openId = '';
+                      _groupActions = GroupActions.none;
+                    });
                   }
                 },
                 onCancel: (_) =>
                     setState(() => _groupActions = GroupActions.none),
                 onAdd: (value) => setState(() => _changed = true),
-                expanded: _expanded,
+                expanded: groups[idx].id == _openId,
               ),
             ),
           ],
@@ -223,9 +219,8 @@ class _GroupFormState extends State<GroupForm> {
   void addGroup() {
     setState(
       () {
-        _expanded = true;
-        groups.add(
-            Group(id: Uuid().v7().toString().replaceAll('-', ''), name: ''));
+        _openId = Uuid().v7().toString().replaceAll('-', '');
+        groups.add(Group(id: _openId, name: ''));
         _groupActions = GroupActions.addGroup;
       },
     );
@@ -254,22 +249,36 @@ class _GroupFormState extends State<GroupForm> {
     return changed;
   }
 
-  upLoad({bool update = false}) {
+  Future<void> upLoad({bool update = false}) async {
+    ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
     if (update) {
       if (_dismissed.isNotEmpty) {
         updateGroups(groups: _dismissed, action: GroupAction.delete);
       }
       if (_changed) {
-        updateGroups(groups: groups, action: GroupAction.update);
+        // those added since the group was last saved are emailed and
+        // messaged an invitation by the API
+        List<GroupMember> invited = [
+          for (Group group in groups)
+            ...group.groupMembers().where((member) => member.toInvite)
+        ];
+        Map<String, dynamic> saved =
+            await updateGroups(groups: groups, action: GroupAction.update);
+        if (invited.isNotEmpty && saved['msg'] == 'OK') {
+          for (GroupMember member in invited) {
+            member.toInvite = false;
+          }
+          messenger.showSnackBar(SnackBar(
+              content: Text(invited.length == 1
+                  ? 'Invitation sent to ${invited.first.forename} '
+                      '${invited.first.surname}'.trim()
+                  : 'Invitations sent to ${invited.length} people')));
+        }
       }
       if (_unInvite.isNotEmpty) {
         updateGroups(groups: _unInvite, action: GroupAction.uninvite);
       }
     }
-    setState(() => _changed = false);
-  }
-
-  editGroupName() {
-    setState(() => _groupActions = GroupActions.editName);
+    if (mounted) setState(() => _changed = false);
   }
 }

@@ -3,6 +3,7 @@
 // Run with:   flutter test test/models/messages_test.dart
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:drives/classes/classes.dart';
 import 'package:drives/models/other_models.dart';
 
@@ -41,17 +42,24 @@ void main() {
     });
   });
 
-  group('Message.fromSocketMap', () {
-    test('someone else\'s message is received, not sent', () {
-      Message message = Message.fromSocketMap({
-        'sender': 'Mo Member',
+  group('Message.fromMap (a conversation)', () {
+    test("the server's time is shown as the phone's own", () {
+      Message message = Message.fromMap({
+        'id': 'm1',
         'message': 'Meet at 9',
-        'email': 'mo@example.com',
-        'group_id': 'g1',
+        'sent': 1,
+        'is_read': 1,
+        'received': 'Sat, 28 Nov 2026 14:43:58 GMT',
       });
-      expect(message.message, 'Meet at 9');
-      expect(message.sender, 'Mo Member');
-      expect(message.sent, isFalse);
+      String local = DateFormat('dd MMM yy HH:mm')
+          .format(DateTime.utc(2026, 11, 28, 14, 43, 58).toLocal());
+      expect(message.dated, local);
+      expect(message.sent, isTrue);
+      expect(message.read, isTrue);
+    });
+
+    test('a time in some other form is left as it is', () {
+      expect(Message.fromMap({'received': 'yesterday'}).dated, 'yesterday');
     });
   });
 }

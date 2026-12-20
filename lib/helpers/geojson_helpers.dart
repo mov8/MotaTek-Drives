@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import '../classes/classes.dart';
 import '../models/models.dart';
 import '../constants.dart';
@@ -68,54 +68,6 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 ///       LibreMap is updated with just adding the feature
 ///
 
-/// fenceFilter() uses MapLibre's setFilter() method to change the filter conditions
-/// on a layer. This avoids having to identify all the visible features, and the decide if they
-/// should be visible.
-/// In this case the objects to be highlighted will be made visible:
-/// The route and good road highlight layer, and their associated shields.
-/// The geoJson objects have to have a min_lat min_lon etc that is calculated by
-/// Mariadb.
-
-List fenceFilter({required LatLngBounds bounds, proportion = 0.6}) {
-  double height = bounds.northeast.latitude - bounds.southwest.latitude;
-  double width = bounds.northeast.longitude - bounds.southwest.longitude;
-
-  double lngGap = (width - (width * proportion));
-  double latGap = (height - (height * proportion));
-
-  LatLng ne = LatLng(
-      bounds.northeast.latitude - latGap, bounds.northeast.longitude - lngGap);
-  LatLng sw = LatLng(
-      bounds.southwest.latitude + latGap, bounds.southwest.longitude + lngGap);
-
-  var filter = [
-    "all", // <- all conditions must be met so NOT "any"
-    // Object's sw corner must be further south and west than the fence's ne corner
-    [
-      "<=",
-      ["get", "min_lat"], // <- object sw.lat
-      ne.latitude
-    ],
-    [
-      "<=",
-      ["get", "min_lon"], // <- object sw.lng
-      ne.longitude
-    ],
-    // Object's ne corner must be further north and east than the fence's sw corner
-    [
-      ">=",
-      ["get", "max_lat"], // <- object ne.lat
-      sw.latitude
-    ],
-    [
-      ">=",
-      ["get", "max_lon"], // <- object ne.lng
-      sw.longitude
-    ]
-  ];
-  return filter;
-}
-
 /// stateFilter() is to allow features to be hidden if the TripState is inappropriate
 /// The geoJson has 4 possible state properties that matches a TripState.name where
 /// the filtered item should be exposed.
@@ -147,19 +99,6 @@ List tripStateFilter({TripState tripState = TripState.none}) {
   return filter;
 }
 
-/// The trip labels on Published: one per trip, at its start - the shield
-/// features only. Without the group test MapLibre labelled the route's line
-/// too, at its start, with an empty label ("miles long downloads").
-List shieldFilter(List fence) => [
-      "all",
-      [
-        "==",
-        ["get", "group"],
-        "shield"
-      ],
-      fence,
-    ];
-
 /// The sources the app fills - the trips, their waypoints and points of
 /// interest - as against the map's own (motatek_uk)
 const List<String> appSources = [
@@ -181,34 +120,110 @@ const String publishedTripWaypoints = 'published-trip-waypoints';
 const String publishedTripPointsOfInterest =
     'published-trip-points-of-interest';
 
-/// Published: the label of the trip under the crosshair, drawn over any
-/// others (see publishedHighlightLayer())
+/// Published: the trip under the crosshair - its label, on a source of its
+/// own so it can be put where the crosshair is, and the layers that make its
+/// route stand out (see publishedHighlightLayers())
+const String publishedHighlightSource = 'published-highlight-data';
 const String publishedHighlightLabel = 'published-highlighted-label';
+const String publishedHighlightEdge = 'published-highlight-edge';
+const String publishedHighlightGap = 'published-highlight-gap';
+const String publishedHighlightLine = 'published-highlight-line';
 
-/// The label layer for the trip under the crosshair on Published: a copy of
-/// the trip labels that's always drawn, above them, so where trips start
-/// from the same place the one picked out shows (only one label had room).
-/// Its filter - none at first - is set as the map moves.
-String publishedHighlightLayer(String style) {
+/// The layers showing which trip's route they are, on 'published-data'
+const List<String> publishedHighlightLineLayers = [
+  publishedHighlightEdge,
+  publishedHighlightGap,
+  publishedHighlightLine,
+];
+
+/// A line [extra] pixels wider than the picked out trip's - which is a little
+/// wider than the style's published lines
+List _highlightWidth(double extra) => [
+      'interpolate',
+      ['linear'],
+      ['zoom'],
+      10,
+      [
+        '+',
+        [
+          '*',
+          ['get', 'width'],
+          2
+        ],
+        extra
+      ],
+      13,
+      [
+        '+',
+        [
+          '*',
+          ['get', 'width'],
+          3.5
+        ],
+        extra
+      ],
+    ];
+
+/// Adds what picks out the trip under the crosshair on Published:
+///  - its route drawn again above every other, in the trips' colour with a
+///    white then a dark edge, so it shows whatever colour the user has chosen
+///    (the style's glow was faint, and under the other routes). Their filters
+///    - none at first - are set as the map moves.
+///  - a label layer like the trips', always drawn and above theirs, with one
+///    feature: that trip's label, on its route at the crosshair - so it's in
+///    view wherever the trip starts (publishedHighlightSource).
+String publishedHighlightLayers(String style) {
   try {
     Map<String, dynamic> parsed = jsonDecode(style);
     List layers = parsed['layers'];
     int at = layers.indexWhere((l) => l['id'] == 'route-marker-layer');
     if (at < 0) return style;
+    parsed['sources'][publishedHighlightSource] = {
+      'type': 'geojson',
+      'data': {'type': 'FeatureCollection', 'features': []},
+    };
     Map copy = jsonDecode(jsonEncode(layers[at]))
       ..['id'] = publishedHighlightLabel
+      ..['source'] = publishedHighlightSource
+      ..remove('minzoom') // at any zoom
       ..['filter'] = [
         "==",
         ["get", "group"],
-        "none"
+        "shield"
       ];
     copy['layout'] = {
       ...?copy['layout'],
       'icon-allow-overlap': true,
       'text-allow-overlap': true,
+      // and takes no space from the others: the map dropped every label near
+      // it, so only the picked trip's showed
+      'icon-ignore-placement': true,
+      'text-ignore-placement': true,
       'icon-padding': 0,
+      'symbol-avoid-edges': false,
     };
     layers.insert(at + 1, copy);
+
+    int routes =
+        layers.indexWhere((l) => l['id'] == 'planned_routes_highlighted');
+    if (routes >= 0) {
+      Map line(String id, Object colour, double extra) => {
+            'id': id,
+            'type': 'line',
+            'source': 'published-data',
+            'filter': publishedHighlightFilter(const [], 'line'),
+            'layout': {'line-cap': 'round', 'line-join': 'round'},
+            'paint': {
+              'line-color': colour,
+              'line-width': _highlightWidth(extra),
+            },
+          };
+      layers.insertAll(routes + 1, [
+        line(publishedHighlightEdge, '#011D33', 8),
+        line(publishedHighlightGap, '#FFFFFF', 4),
+        line(publishedHighlightLine, ['get', 'color'], 0),
+      ]);
+    }
     return jsonEncode(parsed);
   } catch (_) {
     return style;
@@ -248,88 +263,285 @@ List publishedHighlightFilter(List<String> highlighted, String group) => [
       ],
     ];
 
-/// The great roads in published trips, on Explore - their source and layers
-/// (see publishedGreatRoadLayers())
-const String publishedGreatRoadSource = 'published-great-road-data';
+/// The great roads and points of interest in published trips, on Explore -
+/// their source and layers (see publishedPlaceLayers())
+const String publishedPlacesSource = 'published-places-data';
 const String publishedGreatRoads = 'published-great-roads';
-const String publishedGreatRoadNames = 'published-great-road-names';
+const String publishedPlaces = 'published-places';
 
 /// The map style as the app needs it, from the server's - see each change:
-/// waypointsAbovePointsOfInterest(), routeLayers(), publishedTripLayers(),
-/// publishedHighlightLayer(), publishedGreatRoadLayers()
-String appStyle(String style) =>
-    publishedGreatRoadLayers(publishedHighlightLayer(publishedTripLayers(
-        routeLayers(waypointsAbovePointsOfInterest(style)))));
+/// waypointsBelowShields(), routeLayers(), publishedTripLayers(),
+/// publishedHighlightLayers(), publishedPlaceLayers()
+String appStyle(String style) => publishedPlaceLayers(publishedHighlightLayers(
+    publishedTripLayers(routeLayers(waypointsBelowShields(style)))));
 
-/// The great roads others have published, shown on Explore so a trip can be
-/// planned along them: a line like the trip's own great roads, a little
-/// see-through and under the trip being planned, with the great road's name
-/// along it from zoom 10. On a source of their own, as Explore's great road
-/// source is the trip's.
-String publishedGreatRoadLayers(String style) {
+/// What others have published, shown on Explore so a trip can be planned
+/// along it - only the great roads and points of interest, not the trips'
+/// routes (a trip can be downloaded for those). A great road is a line like
+/// the trip's own, a little see-through and under the trip being planned; its
+/// shield, like the other points of interest's, is a copy of the trip's
+/// shield layer. Under the trip's own, which have first claim on the space.
+/// On a source of their own, as the others are the trip's.
+String publishedPlaceLayers(String style) {
   try {
     Map<String, dynamic> parsed = jsonDecode(style);
     List layers = parsed['layers'];
-    Map? greatRoads = layers.firstWhere(
-        (l) => l['id'] == 'published_good_roads',
-        orElse: () => null);
-    if (greatRoads == null) return style;
-    Map? labels = layers.firstWhere((l) => l['id'] == 'route-marker-layer',
-        orElse: () => null);
-    List font = labels?['layout']?['text-font'] ?? ['Noto Sans Regular'];
-    parsed['sources'][publishedGreatRoadSource] = {
+    Map? find(String id) =>
+        layers.firstWhere((l) => l['id'] == id, orElse: () => null);
+    Map? greatRoads = find('published_good_roads');
+    Map? shields = find('point-of-interest-shield-layer');
+    if (greatRoads == null || shields == null) return style;
+    parsed['sources'][publishedPlacesSource] = {
       'type': 'geojson',
       'data': {'type': 'FeatureCollection', 'features': []},
     };
-    Map line = jsonDecode(jsonEncode(greatRoads))
-      ..['id'] = publishedGreatRoads
-      ..['source'] = publishedGreatRoadSource
-      ..['filter'] = [
-        "==",
-        ["get", "group"],
-        "line"
-      ];
+    Map copy(Map layer, String id, String group) =>
+        jsonDecode(jsonEncode(layer))
+          ..['id'] = id
+          ..['source'] = publishedPlacesSource
+          ..['filter'] = [
+            "==",
+            ["get", "group"],
+            group
+          ];
+    Map line = copy(greatRoads, publishedGreatRoads, 'line');
     line['layout'] = {
       ...?line['layout'],
       'line-cap': 'round',
       'line-join': 'round',
     };
-    line['paint'] = {...?line['paint'], 'line-opacity': 0.7};
-    Map names = {
-      'id': publishedGreatRoadNames,
-      'type': 'symbol',
-      'source': publishedGreatRoadSource,
-      'minzoom': 10,
-      'filter': [
-        "==",
-        ["get", "group"],
-        "line"
+    // wider than a trip's, or it passed for the road under it
+    line['paint'] = {
+      ...?line['paint'],
+      'line-opacity': 0.7,
+      'line-width': [
+        'interpolate',
+        ['linear'],
+        ['zoom'],
+        8,
+        4,
+        14,
+        8
       ],
-      'layout': {
-        'symbol-placement': 'line',
-        'text-field': ["get", "title"],
-        'text-font': font,
-        'text-size': 13,
-      },
-      'paint': {
-        'text-color': '#011D33',
-        'text-halo-color': '#FFFFFF',
-        'text-halo-width': 1.5,
-      },
     };
-    // Under the trip being planned, which is drawn over them
+    Map places = copy(shields, publishedPlaces, 'point_of_interest');
+    // when shields crowd, a point of interest keeps its place over a road's
+    // (the lower number is placed first)
+    places['layout'] = {
+      ...?places['layout'],
+      'symbol-sort-key': ['get', 'sort'],
+    };
+    layers.insert(layers.indexOf(shields), places);
     int at = layers.indexWhere((l) => l['id'] == 'planned_routes');
     layers.insert(at < 0 ? layers.length : at, line);
-    int labelAt = layers.indexWhere((l) => l['id'] == 'route-marker-layer');
-    layers.insert(labelAt < 0 ? layers.length : labelAt, names);
     return jsonEncode(parsed);
   } catch (_) {
     return style;
   }
 }
 
+/// publishedPlacesSource's features, from the API's published great roads
+/// ([roads]) and points of interest ([points]): the roads' lines, each with
+/// its shields along it (as a trip's labels are - the road can be long, and
+/// one shield would be off the screen), and a shield for each other point of
+/// interest. Not waypoints, starts and ends, which are only parts of a trip.
+List<Map<String, dynamic>> publishedPlacesToGeoJson(List roads, List points) {
+  const List<int> partsOfATrip = [12, 14, 16, 17, 18, 19];
+  const int greatRoad = 13; // its shields are the road's own, above
+  List<Map<String, dynamic>> features = [];
+  for (var road in roads) {
+    Map properties = road['properties'] ?? {};
+    if (!['line', 'shield'].contains(properties['group'])) continue;
+    final bool line = properties['group'] == 'line';
+    features.add({
+      ...Map<String, dynamic>.from(road),
+      'properties': {
+        ...Map<String, dynamic>.from(properties),
+        'color': Setup().goodRouteColourHex(),
+        // what a tap on it finds (see MapService.exploreOnTap())
+        'kind': 'road',
+        'uri': 'road:${road['id']}',
+        // drawn by the points of interest's layer, after theirs (see
+        // publishedPlaceLayers()) - a road's shield gives way to them
+        if (!line) 'group': 'point_of_interest',
+        if (!line) 'sort': 1,
+        if (!line) 'rated': properties['rated'] ?? 0,
+      },
+    });
+  }
+  for (var point in points) {
+    Map properties = point['properties'] ?? {};
+    int type = int.tryParse('${properties['type']}') ?? -1;
+    if (type < 0 || type == greatRoad || partsOfATrip.contains(type)) continue;
+    var geometry = point['geometry'];
+    features.add({
+      'type': 'Feature',
+      'geometry': geometry is String ? jsonDecode(geometry) : geometry,
+      'properties': {
+        'group': 'point_of_interest',
+        'kind': 'point',
+        'uri': 'point:${properties['uri']}',
+        'type': type,
+        'description': properties['description'] ?? '',
+        'author': properties['author'] ?? '',
+        'name': properties['name'] ?? '',
+        'rating': properties['rating'] ?? '',
+        'rated': properties['rated'] ?? 0,
+        'sort': 0,
+        'color': type == 13
+            ? Setup().goodRouteColourHex()
+            : Setup().pointOfInterestColourHex(),
+      },
+    });
+  }
+  return features;
+}
+
+/// [features] as they are to be drawn for the view - [south], [west], [north]
+/// and [east]: a great road has one shield, the one of its own nearest the
+/// middle of the view (the server gives several along its length), and none
+/// when none is in view. Published by more than one trip, it's still one road:
+/// the same name is one shield, and none if it's in [shown] (the names of the
+/// trip's own, in lower case). The others are as they were.
+List<Map<String, dynamic>> shieldsForView(List<Map<String, dynamic>> features,
+    {required double south,
+    required double west,
+    required double north,
+    required double east,
+    Set<String> shown = const {}}) {
+  double lat = (south + north) / 2, lng = (west + east) / 2;
+  List<Map<String, dynamic>> out = [];
+  // each road's nearest shield so far: how far, and where it is in out
+  final Map<Object, (double, int)> roads = {};
+  for (Map<String, dynamic> feature in features) {
+    Map geometry = feature['geometry'] ?? {};
+    if (geometry['type'] != 'MultiPoint') {
+      out.add(feature);
+      continue;
+    }
+    final Map properties = feature['properties'] ?? {};
+    final String name = '${properties['name'] ?? ''}'.trim().toLowerCase();
+    if (name.isNotEmpty && shown.contains(name)) continue;
+    final Object road = name.isNotEmpty
+        ? name
+        : properties['uri'] ?? feature['id'] ?? feature;
+    for (List point in geometry['coordinates'] ?? []) {
+      double x = (point[0] as num).toDouble(), y = (point[1] as num).toDouble();
+      if (x < west || x > east || y < south || y > north) continue;
+      double away = (x - lng) * (x - lng) + (y - lat) * (y - lat);
+      final (double, int)? best = roads[road];
+      if (best != null && away >= best.$1) continue;
+      final Map<String, dynamic> shield = {
+        ...feature,
+        'geometry': {'type': 'Point', 'coordinates': point},
+      };
+      roads[road] = (away, best?.$2 ?? out.length);
+      best == null ? out.add(shield) : out[best.$2] = shield;
+    }
+  }
+  return out;
+}
+
+/// A label's shield, in its feature's own colour - nearly solid, so the text
+/// on it is read against that colour rather than the map showing through
+const List labelShieldColour = [
+  'let',
+  'rgba',
+  [
+    'to-rgba',
+    ['get', 'color']
+  ],
+  [
+    'rgba',
+    [
+      'at',
+      0,
+      ['var', 'rgba']
+    ],
+    [
+      'at',
+      1,
+      ['var', 'rgba']
+    ],
+    [
+      'at',
+      2,
+      ['var', 'rgba']
+    ],
+    0.9
+  ],
+];
+
+/// Black text on a light shield, white on a dark one, by the colour's
+/// brightness - the users choose the colours, so it can't be fixed. (The
+/// style's waypoint numbers choose theirs the same way.)
+const List labelTextColour = [
+  'let',
+  'rgba',
+  [
+    'to-rgba',
+    ['get', 'color']
+  ],
+  [
+    'case',
+    [
+      '>',
+      [
+        '+',
+        [
+          '*',
+          [
+            'at',
+            0,
+            ['var', 'rgba']
+          ],
+          0.299
+        ],
+        [
+          '*',
+          [
+            'at',
+            1,
+            ['var', 'rgba']
+          ],
+          0.587
+        ],
+        [
+          '*',
+          [
+            'at',
+            2,
+            ['var', 'rgba']
+          ],
+          0.114
+        ]
+      ],
+      128
+    ],
+    '#000000',
+    '#ffffff'
+  ],
+];
+
+/// A point of interest's name was always dark blue, whatever its shield
+void _nameInTextColour(Map layer) {
+  final field = layer['layout']?['text-field'];
+  if (field is! List || field.isEmpty || field.first != 'format') return;
+  for (int i = 1; i < field.length - 1; i++) {
+    final part = field[i], options = field[i + 1];
+    if (part is List &&
+        part.length == 2 &&
+        part[0] == 'get' &&
+        part[1] == 'name' &&
+        options is Map) {
+      options.remove('text-color');
+    }
+  }
+}
+
 /// The trips' lines with round ends and corners - square ends looked odd -
-/// and the trip labels only for the trips (shieldFilter()). A trip label
+/// the trip labels only for the trips, and readable on their colour; and no
+/// glow round a published trip until one's picked out. A trip label
 /// keeps only a little space clear round it: it kept 100 pixels, from when a
 /// trip had a label every mile, so the trip's own points of interest pushed
 /// its one label off the map at some zooms.
@@ -343,6 +555,27 @@ String routeLayers(String style) {
           'line-cap': 'round',
           'line-join': 'round',
         };
+      }
+      if (['route-marker-layer', 'point-of-interest-shield-layer']
+          .contains(layer['id'])) {
+        layer['paint'] = {
+          ...?layer['paint'],
+          'icon-color': labelShieldColour,
+          'text-color': labelTextColour,
+        };
+        _nameInTextColour(layer);
+        // The shield's sides are drawn a little inside its picture, and more
+        // so the wider it's stretched: long words ran over them
+        layer['layout'] = {
+          ...?layer['layout'],
+          'icon-text-fit-padding': layer['id'] == 'route-marker-layer'
+              ? [10, 18, 1, 18]
+              : [5, 16, 5, 16],
+        };
+      }
+      // the style's own has no filter, so every published trip glowed
+      if (layer['id'] == 'good_roads_highlighted') {
+        layer['filter'] = publishedHighlightFilter(const [], 'line');
       }
       if (layer['id'] == 'route-marker-layer') {
         layer['filter'] = [
@@ -386,13 +619,15 @@ String publishedTripLayers(String style) {
             ["get", "group"],
             group
           ];
-    // Above the trip labels, and the waypoints above the points of interest
+    // The waypoints under the trip labels, the points of interest above them
+    int labels = layers.indexWhere((l) => l['id'] == 'route-marker-layer');
+    layers.insert(labels < 0 ? layers.length : labels,
+        copy(waypoints, publishedTripWaypoints, 'waypoint')..['minzoom'] = 10);
     int at = layers.indexWhere((l) => l['id'] == 'route-marker-layer') + 1;
-    layers.insertAll(at == 0 ? layers.length : at, [
-      copy(
-          pointsOfInterest, publishedTripPointsOfInterest, 'point_of_interest'),
-      copy(waypoints, publishedTripWaypoints, 'waypoint')..['minzoom'] = 10,
-    ]);
+    layers.insert(
+        at == 0 ? layers.length : at,
+        copy(pointsOfInterest, publishedTripPointsOfInterest,
+            'point_of_interest'));
     return jsonEncode(parsed);
   } catch (_) {
     return style;
@@ -430,40 +665,187 @@ Map<String, dynamic> publishedTripToGeoJson(MyTripItem trip) {
   return {"type": "FeatureCollection", "features": features};
 }
 
-/// The map style (from the server) with the waypoint markers moved above
-/// the points of interest, which hid them - most of AI assist's stops are
-/// waypoints too, and a hidden anchor seemed not to be highlighted. The
-/// markers also ignore placement, so they don't hide the points of
-/// interest's labels in turn. Done in the app, as the style may become the
-/// user's own. A style that isn't JSON is returned as it is.
-String waypointsAbovePointsOfInterest(String style) {
+/// Waypoint markers lie under every shield - a waypoint over a shield looked
+/// strange. They're always drawn, and take no space from the labels, so none
+/// is dropped for being near a shield, nor drops one. Done in the app, as the
+/// style may become the user's own. A style that isn't JSON is returned as it
+/// is.
+String waypointsBelowShields(String style) {
   const List<String> markers = [
     'way-marker-layer',
     'good-road-way-marker-layer'
   ];
-  const String pointsOfInterest = 'point-of-interest-shield-layer';
+  const List<String> shields = [
+    'route-marker-layer',
+    'point-of-interest-shield-layer'
+  ];
   try {
     Map<String, dynamic> parsed = jsonDecode(style);
     List layers = parsed['layers'];
-    if (!layers.any((layer) => layer['id'] == pointsOfInterest)) return style;
     List moved =
         layers.where((layer) => markers.contains(layer['id'])).toList();
+    layers.removeWhere((layer) => markers.contains(layer['id']));
+    final int at = layers.indexWhere((layer) => shields.contains(layer['id']));
+    if (at < 0 || moved.isEmpty) return style;
     for (Map layer in moved) {
       layer['layout'] = {
         ...?layer['layout'],
+        'icon-allow-overlap': true,
         'icon-ignore-placement': true,
         'text-ignore-placement': true,
         'text-allow-overlap': true,
       };
     }
-    layers.removeWhere((layer) => markers.contains(layer['id']));
-    layers.insertAll(
-        layers.indexWhere((layer) => layer['id'] == pointsOfInterest) + 1,
-        moved);
+    layers.insertAll(at, moved);
     return jsonEncode(parsed);
   } catch (_) {
     return style;
   }
+}
+
+/// The waypoint whose marker is under the crosshair - [target], the middle of
+/// the map at [zoom] - or -1: the nearest within [reach] pixels. Revisits have
+/// no marker of their own.
+///
+/// Worked out from the waypoints, not by asking the map what it has drawn
+/// there: just after a move the map can answer with where the markers were,
+/// so the chips and highlighting only followed once it was moved again.
+int waypointUnder(
+    {required List<Waypoint> waypoints,
+    required LatLng target,
+    required double zoom,
+    double reach = 18}) {
+  // Degrees of longitude to a logical pixel (512px tiles). A degree of
+  // latitude covers more pixels, the further from the equator.
+  final double perPixel = 360 / (512 * pow(2, zoom));
+  final double stretch = 1 / cos(target.latitude * pi / 180);
+  int under = -1;
+  double nearest = reach;
+  for (int i = 0; i < waypoints.length; i++) {
+    if (waypoints[i].revisit) continue;
+    final double x = (waypoints[i].point.x - target.longitude) / perPixel;
+    final double y =
+        (waypoints[i].point.y - target.latitude) * stretch / perPixel;
+    final double away = sqrt(x * x + y * y);
+    if (away <= nearest) {
+      nearest = away;
+      under = i;
+    }
+  }
+  return under;
+}
+
+/// Whether [target] is beyond the start of a route, its end, or - on a round
+/// trip, where they're the same place - both: it is when the nearest part of
+/// the route's [line] to it is that end. Beside the route, however near an
+/// end, the nearest part is somewhere along it, and a waypoint is inserted.
+/// (The ends were judged against the waypoints next to them, which on a round
+/// trip offered Extend end beside the first leg.) [waypoints] do for a line
+/// not yet drawn.
+({bool start, bool end}) beyondEnds(
+    {required List<Waypoint> waypoints,
+    required List line,
+    required Point target}) {
+  final List<List<double>> route = [
+    if (line.length > 1)
+      for (var point in line) [point[0].toDouble(), point[1].toDouble()]
+    else
+      for (Waypoint waypoint in waypoints)
+        [waypoint.point.x.toDouble(), waypoint.point.y.toDouble()]
+  ];
+  if (route.length < 2) return (start: false, end: false);
+  // Metres east and north of the target
+  const double degree = 111320;
+  final double narrowing = cos(target.y * pi / 180);
+  List<double> from(List<double> point) => [
+        (point[0] - target.x) * degree * narrowing,
+        (point[1] - target.y) * degree
+      ];
+  double length(double x, double y) => sqrt(x * x + y * y);
+
+  final double nearest = _metresToLine(route, target);
+  final List<double> first = from(route.first), last = from(route.last);
+  // (the line wanders a little as it leaves an end)
+  final double allowed = nearest * 1.03 + 30;
+  bool start = length(first[0], first[1]) <= allowed;
+  bool end = length(last[0], last[1]) <= allowed;
+  if (length(first[0] - last[0], first[1] - last[1]) < 500) {
+    start = end = start || end; // a round trip
+  } else if (start && end) {
+    // between the ends of a horseshoe, say - only a round trip moves both
+    start = length(first[0], first[1]) <= length(last[0], last[1]);
+    end = !start;
+  }
+  return (start: start, end: end);
+}
+
+/// Metres from [target] to the nearest part of [line]
+double _metresToLine(List<List<double>> line, Point target) {
+  const double degree = 111320;
+  final double narrowing = cos(target.y * pi / 180);
+  List<double> from(List<double> point) => [
+        (point[0] - target.x) * degree * narrowing,
+        (point[1] - target.y) * degree
+      ];
+  double nearest = double.infinity;
+  for (int i = 0; i < line.length; i++) {
+    final List<double> a = from(line[i]),
+        b = from(line[min(i + 1, line.length - 1)]);
+    final double dx = b[0] - a[0], dy = b[1] - a[1];
+    final double square = dx * dx + dy * dy;
+    final double along =
+        square == 0 ? 0 : (-(a[0] * dx + a[1] * dy) / square).clamp(0.0, 1.0);
+    final double x = a[0] + along * dx, y = a[1] + along * dy;
+    nearest = min(nearest, sqrt(x * x + y * y));
+  }
+  return nearest;
+}
+
+/// The leg - waypoints i and i + 1 - that Insert waypoint breaks into: the
+/// one whose part of the drawn route is nearest [target]. Returns i.
+///
+/// Where legs are about as near as each other (by a waypoint, or out and back
+/// along one road) it's the one the new waypoint adds the least to, going
+/// straight; a tie goes to the earlier. That straight line sum used to decide
+/// everything, which couldn't tell the way out from the way home when both
+/// join the same two places. It still does for a line not yet drawn.
+int insertionLeg(
+    {required List<Waypoint> waypoints,
+    required List line,
+    required Point target}) {
+  if (waypoints.length < 3) return 0;
+  List<double> xy(Point point) => [point.x.toDouble(), point.y.toDouble()];
+  final List<List<double>> route = [
+    for (var point in line) [point[0].toDouble(), point[1].toDouble()]
+  ];
+  final List<int> at = route.length > 1
+      ? waypointLineIndices(Route(waypoints: waypoints, lines: route))
+      : [];
+  final List<double> away = [
+    for (int i = 0; i + 1 < waypoints.length; i++)
+      _metresToLine(
+          at.isEmpty
+              ? [xy(waypoints[i].point), xy(waypoints[i + 1].point)]
+              : route.sublist(at[i], at[i + 1] + 1),
+          target)
+  ];
+  final double allowed = away.reduce(min) * 1.03 + 30;
+
+  double metres(Point a, Point b) => _metresToLine([xy(b)], a);
+  int leg = 0;
+  double least = double.infinity;
+  for (int i = 0; i < away.length; i++) {
+    if (at.isNotEmpty && away[i] > allowed) continue;
+    final double added = metres(waypoints[i].point, target) +
+        metres(target, waypoints[i + 1].point) -
+        metres(waypoints[i].point, waypoints[i + 1].point);
+    // (a metre, so that rounding doesn't settle a tie)
+    if (added < least - 1) {
+      least = added;
+      leg = i;
+    }
+  }
+  return leg;
 }
 
 List<Map<String, dynamic>> routesToGeoJson(
@@ -916,6 +1298,9 @@ List<Map<String, dynamic>> goodRoadWaypointsToGeoJson(
     indexColour = indexColour ?? Setup().highlightedColourHex();
     if (CurrentTripItem().goodRoads.isNotEmpty) {
       for (int h = 0; h < CurrentTripItem().goodRoads.length; h++) {
+        // One with a line is shown by its line - numbered dots along a road
+        // marked on the route looked like more waypoints
+        if (CurrentTripItem().goodRoads[h].lines.length > 1) continue;
         waypoints = CurrentTripItem().goodRoads[h].waypoints;
         for (int i = 0; i < waypoints.length; i++) {
           // Great roads made from the route are drawn by the route's own
@@ -955,4 +1340,86 @@ List<Map<String, dynamic>> goodRoadWaypointsToGeoJson(
 
 Point latLngToPoint({required LatLng latLng}) {
   return Point(latLng.longitude, latLng.latitude);
+}
+
+/// Metres from [target] to the nearest part of [line], a route's
+double metresFromLine(List<List<double>> line, Point target) =>
+    line.isEmpty ? double.infinity : _metresToLine(line, target);
+
+/// The stretch of [line] between the places on it nearest [from] and [to],
+/// whichever of them comes first along it. Where the line passes a place more
+/// than once - out and back, or a loop - it's the two passes closest together.
+/// Empty if that's under [shortest] metres.
+List<List<double>> stretchOfLine(List<List<double>> line, Point from, Point to,
+    {double shortest = 30}) {
+  if (line.length < 2) return [];
+  final double narrowing = cos(from.y * pi / 180);
+  double metres(List<double> a, List<double> b) {
+    final double dx = (b[0] - a[0]) * 111320 * narrowing;
+    final double dy = (b[1] - a[1]) * 111320;
+    return sqrt(dx * dx + dy * dy);
+  }
+
+  final List<double> along = [0];
+  for (int i = 1; i < line.length; i++) {
+    along.add(along.last + metres(line[i - 1], line[i]));
+  }
+
+  // Each pass of the line by [target]: where it's nearest, and how far along
+  List<({int leg, List<double> point, double along})> passes(Point target) {
+    final List<({int leg, List<double> point, double along, double away})>
+        near = [];
+    for (int i = 0; i + 1 < line.length; i++) {
+      final List<double> a = line[i], b = line[i + 1];
+      final double ax = (a[0] - target.x) * 111320 * narrowing,
+          ay = (a[1] - target.y) * 111320,
+          dx = (b[0] - a[0]) * 111320 * narrowing,
+          dy = (b[1] - a[1]) * 111320;
+      final double square = dx * dx + dy * dy;
+      final double t =
+          square == 0 ? 0 : (-(ax * dx + ay * dy) / square).clamp(0.0, 1.0);
+      final List<double> point = [
+        a[0] + t * (b[0] - a[0]),
+        a[1] + t * (b[1] - a[1])
+      ];
+      near.add((
+        leg: i,
+        point: point,
+        along: along[i] + t * (along[i + 1] - along[i]),
+        away: sqrt(pow(ax + t * dx, 2) + pow(ay + t * dy, 2))
+      ));
+    }
+    final double allowed = near.map((n) => n.away).reduce(min) + 15;
+    final List<({int leg, List<double> point, double along})> found = [];
+    ({int leg, List<double> point, double along, double away})? best;
+    for (var place in near) {
+      if (place.away <= allowed) {
+        if (best == null || place.away < best.away) best = place;
+      } else if (best != null) {
+        found.add((leg: best.leg, point: best.point, along: best.along));
+        best = null;
+      }
+    }
+    if (best != null) {
+      found.add((leg: best.leg, point: best.point, along: best.along));
+    }
+    return found;
+  }
+
+  var (start, end) = (passes(from).first, passes(to).first);
+  for (var a in passes(from)) {
+    for (var b in passes(to)) {
+      // (a metre, so that out and back along one road takes the way out)
+      if ((a.along - b.along).abs() < (start.along - end.along).abs() - 1) {
+        (start, end) = (a, b);
+      }
+    }
+  }
+  if (start.along > end.along) (start, end) = (end, start);
+  if (end.along - start.along < shortest) return [];
+  return [
+    start.point,
+    for (int i = start.leg + 1; i <= end.leg; i++) [line[i][0], line[i][1]],
+    end.point,
+  ];
 }

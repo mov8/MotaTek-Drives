@@ -64,30 +64,20 @@ class TripArguments {
   });
 }
 
-/// RrExpansionTile creates a rounded corner tile with padding and the Expanded divider lines removed
+/// RrExpansionTile is an expandable tile: a card like any other, with the
+/// ExpansionTile's divider lines removed
 class RrExpansionTile extends StatelessWidget {
-  ExpansionTile child;
-  BorderRadius? borderRadius;
-  EdgeInsetsGeometry? padding;
-  BuildContext context;
-  RrExpansionTile(
-      {super.key,
-      required this.context,
-      required this.child,
-      BorderRadius? borderRadius,
-      EdgeInsetsGeometry? padding})
-      : borderRadius = borderRadius ?? BorderRadius.circular(10.0),
-        padding = padding ?? EdgeInsetsGeometry.fromLTRB(5, 5, 5, 5);
+  final ExpansionTile child;
+  const RrExpansionTile(
+      {super.key, required BuildContext context, required this.child});
+
   @override
-  build(BuildContext context) {
-    return Padding(
-      padding: padding!,
-      child: ClipRRect(
-        borderRadius: borderRadius!,
-        child: Theme(
-          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-          child: child,
-        ),
+  Widget build(BuildContext context) {
+    return Card(
+      clipBehavior: Clip.antiAlias, // the corners stay round when it's open
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: child,
       ),
     );
   }
@@ -153,6 +143,10 @@ class Waypoint {
   /// again - completing a circular or figure of eight route. It has no marker
   /// of its own; the earlier waypoint's marker and number represent both.
   final bool revisit;
+
+  /// Added by including a published great road (includePublished()), so
+  /// Remove great road takes the road's first waypoint too
+  final bool included;
   String colour;
   Waypoint(
       {this.value = 0,
@@ -160,6 +154,7 @@ class Waypoint {
       bool? selected,
       this.isGoodRoad = false,
       this.revisit = false,
+      this.included = false,
       String? colour})
       : point = point ?? Point(0, 0),
         colour = colour ?? Setup().routeColourHex(),
@@ -175,6 +170,7 @@ class Waypoint {
           isGoodRoad ? Setup().goodRouteColourHex() : Setup().routeColourHex(),
       "is_good_road": isGoodRoad,
       "revisit": revisit,
+      if (included) "included": true,
     };
   }
 
@@ -184,7 +180,8 @@ class Waypoint {
         point: Point((map["point"] ?? [0, 0])[0], (map["point"] ?? [0, 0])[1]),
         selected: false,
         isGoodRoad: map["is_good_road"] ?? false,
-        revisit: map["revisit"] ?? false);
+        revisit: map["revisit"] ?? false,
+        included: map["included"] ?? false);
   }
 
   factory Waypoint.clone({required Waypoint waypoint}) {
@@ -194,6 +191,7 @@ class Waypoint {
       selected: false,
       isGoodRoad: waypoint.isGoodRoad,
       revisit: waypoint.revisit,
+      included: waypoint.included,
     );
   }
 }

@@ -1,11 +1,14 @@
 import 'dart:math';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import '../classes/classes.dart';
 import '../services/services.dart';
 import 'package:go_router/go_router.dart';
 import '../constants.dart';
+import '/models/other_models.dart';
+import '/screens/sign_up.dart';
+import '/theme.dart';
 import 'package:socket_io_client/socket_io_client.dart' as sio;
 
 // Web version
@@ -54,173 +57,119 @@ class ImportExport extends StatelessWidget {
         socket.emit('pairing', {'message': 'device connected'});
       });
     }
-    return Scaffold(
-        appBar: AppBar(
-          backgroundColor: Colors.blue,
-          leading: IconButton(
-            icon: Icon(Icons.arrow_back, color: Colors.white),
-            onPressed: () => _close(context),
-          ),
+    final Widget content = FormCard(child: _form(context, socket, _key));
+    if (kIsWeb) {
+      return ScreensAppBarBottom(
+        prompt: 'Synchronise over WiFi',
+        textColor: DrivesColours.current.ink,
+        leadingButton: IconButton(
+          icon: Icon(Icons.close, color: DrivesColours.current.ink),
+          tooltip: 'Close',
+          onPressed: () => _close(context),
         ),
-        backgroundColor: Colors.blue,
-        body: mobileUser(context, socket, _key),
-        resizeToAvoidBottomInset: true);
+        content: content,
+      );
+    }
+    return Scaffold(
+      backgroundColor: DrivesColours.current.brand,
+      appBar: ScreensAppBar(
+        heading: 'Synchronise',
+        prompt: 'Copy a trip over WiFi.',
+      ),
+      body: content,
+    );
   }
+
+  void _register(BuildContext context) {
+    if (kIsWeb) {
+      MapService()
+          .sideDrawerController
+          ?.setContent(content: BottomDrawerItems.register);
+    } else {
+      Navigator.of(context)
+          .push(MaterialPageRoute(builder: (_) => const SignupForm()));
+    }
+  }
+
+  Widget _text(String text, {bool bold = false}) => Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Text(text,
+            style: TextStyle(
+                fontSize: 16,
+                fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+                color: DrivesColours.current.ink)),
+      );
 
   int getRandomInt(int min, int max) {
     final random = Random();
     return min + random.nextInt(max - min + 1);
   }
 
-  Widget mobileUser(context, sio.Socket socket, String code) {
-    return Stack(
+  Widget _form(BuildContext context, sio.Socket socket, String code) {
+    const String other = kIsWeb ? 'device' : 'PC';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Positioned.fill(
-          child: Image.asset(
-            'assets/images/transfer.png',
-            fit: BoxFit.cover,
+        _text('Synchronise is specifically for the Browser version of Drives '
+            'to synchronise data with the mobile version.'),
+        _text('Both the sender and receiver must be running Drives on the same '
+            'WiFi network.'),
+        if (tripItem == null)
+          _text('In the Favourites screen on your $other open the details of '
+              'the trip you want to send and tap the Synchronise button to '
+              'show this screen.')
+        else
+          _text('Open the trip Explore screen on your $other and tap the '
+              'Synchronise button at the top right hand side.'),
+        if (kIsWeb) ...[
+          _text('The following 4 digit code must be typed into the Synchronise '
+              'screen of your device. Please note that the link will expire '
+              'after 5 minutes.'),
+          const Padding(
+            padding: EdgeInsets.only(bottom: 14),
+            child: Text('1234',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: 38, letterSpacing: 6, color: Colors.black)),
           ),
-        ),
-        Positioned.fill(
-          child: Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Colors.black.withValues(alpha: 0.5), // // Light shadow top
-                  Colors.black.withValues(alpha: 0.7), // Dark contrast bottom
-                ],
-              ),
+        ] else ...[
+          _text('In this Synchronise screen on your PC you will see a 4-digit '
+              'code. Enter it into the box below and tap proceed.'),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: TextField(
+              maxLength: 4,
+              textAlign: TextAlign.center,
+              textInputAction: TextInputAction.done,
+              keyboardType: TextInputType.number,
+              style: formTextStyle.copyWith(fontSize: 30, letterSpacing: 6),
+              decoration: formDecoration('4-digit code'),
+              onChanged: (value) => {},
             ),
           ),
+        ],
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(52),
+              textStyle: const TextStyle(fontSize: 20)),
+          icon: const Icon(Icons.import_export_outlined),
+          label: const Text('Proceed'),
+          onPressed: () => transfer(socket, code),
         ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(20, 10, 20, 0),
-          child: SingleChildScrollView(
-            child: Column(
-              children: [
-                Text('Drives Guest WiFi Synchronisation',
-                    style: TextStyle(
-                        fontSize: 26,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white)),
-                SizedBox(height: 20),
-                Text(
-                    'Synchronise is specifically for the Browser version of Drives to synchronise data with the mobile version.',
-                    style: TextStyle(fontSize: 22, color: Colors.white)),
-
-                SizedBox(height: 20),
-                Text(
-                    'Both the sender and receiver must be running Drives on the same WiFi network.',
-                    style: TextStyle(fontSize: 22, color: Colors.white)),
-                SizedBox(height: 10),
-                if (tripItem == null) ...[
-                  Text(
-                      "In the Favourites screen on your ${kIsWeb ? 'device' : 'PC'} open the details of the trip you want to send and tap the Synchronise button to show this screen.",
-                      style: TextStyle(fontSize: 22, color: Colors.white)),
-                  SizedBox(height: 10),
-                ],
-
-                if (tripItem != null) ...[
-                  Text(
-                      "Open the trip Explore screen on your ${kIsWeb ? 'device' : 'PC'} and tap the Synchronise button at the top right hand side.",
-                      style: TextStyle(fontSize: 22, color: Colors.white)),
-                  SizedBox(height: 10),
-                ],
-
-                if (kIsWeb) ...[
-                  Text(
-                      'The following 4 digit code must be typed into the Synchronise screen of your device. Please note that the link will expire after 5 minutes.',
-                      style: TextStyle(fontSize: 22, color: Colors.white)),
-                  SizedBox(height: 20),
-                  Center(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.all(Radius.circular(20)),
-                      child: Container(
-                        width: 100,
-                        height: 40,
-                        color: Colors.white,
-                        child: Text('1234',
-                            style:
-                                TextStyle(fontSize: 38, color: Colors.black)),
-                      ),
-                    ),
-                  ),
-                ], // <-- kIsWeb
-                if (!kIsWeb) ...[
-                  SizedBox(height: 10),
-                  Text(
-                      'In this Synchronise screen on your PC you will see a 4-digit code. Enter it into the box below and tap proceed.',
-                      style: TextStyle(fontSize: 22, color: Colors.white)),
-                  SizedBox(height: 10),
-                  Center(
-                    child: SizedBox(
-                      width: 100,
-                      child: TextField(
-                        maxLength: 4,
-                        decoration: InputDecoration(
-                            filled: true,
-                            fillColor: Colors.white.withValues(alpha: 0.9),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            hintText:
-                                "${'\u25CF'}${'\u25CF'}${'\u25CF'}${'\u25CF'}"),
-                        textInputAction: TextInputAction.done,
-                        keyboardType: TextInputType.number,
-                        style: TextStyle(
-                            fontSize: 30,
-                            color: Colors.black,
-                            letterSpacing: 2),
-                        onChanged: (value) => {},
-                      ),
-                    ),
-                  ),
-                ],
-                SizedBox(height: 10),
-                Text("Register now to synchronise automatically.",
-                    style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white)),
-                Text(
-                    "It's FREE, and allows you to share trips with friends, club members and the rest of the world.",
-                    style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white)),
-                SizedBox(height: 20),
-                Row(
-                  children: [
-                    Expanded(
-                        flex: 5,
-                        child: ActionChip(
-                          label: Text('Proceed',
-                              style:
-                                  TextStyle(fontSize: 22, color: Colors.white)),
-                          backgroundColor: Colors.blue,
-                          onPressed: () => transfer(socket, code),
-                        )),
-                    Expanded(
-                      flex: 5,
-                      child: ActionChip(
-                        label: Text('Register',
-                            style:
-                                TextStyle(fontSize: 22, color: Colors.white)),
-                        backgroundColor: Colors.blue,
-                        onPressed: () => _close(context),
-                      ),
-                    ),
-                  ],
-                ),
-
-                SizedBox(height: 650),
-              ],
-            ),
+        if (Setup().jwt.isEmpty) ...[
+          const SizedBox(height: 20),
+          _text('Register now to synchronise automatically.', bold: true),
+          _text("It's FREE, and allows you to share trips with friends, club "
+              'members and the rest of the world.'),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                textStyle: const TextStyle(fontSize: 18)),
+            icon: const Icon(Icons.person_add_alt),
+            label: const Text('Register'),
+            onPressed: () => _register(context),
           ),
-        ),
-        Positioned(bottom: 0, child: SizedBox(height: 1))
+        ],
       ],
     );
   }

@@ -1,4 +1,4 @@
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import '/classes/classes.dart' hide Route;
@@ -178,8 +178,6 @@ class _MyTripTileState extends State<MyTripTile> {
   /// Shop cards - that shows the trip's details to its right
   Widget _summaryCard(BuildContext context) {
     return Card(
-      color: Colors.white,
-      elevation: 5,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(10, 5, 5, 5),
         child: Row(children: [
@@ -379,27 +377,30 @@ class _MyTripTileState extends State<MyTripTile> {
                                       ],
                                     ),
                                   ))
-                              : HelpTip(
-                                  helpKey: 'trip.synchronise',
-                                  child: TextButton(
-                                    onPressed: () async => synchroniseTrip(),
-                                    child: Column(
-                                      children: [
-                                        Icon(
-                                          Icons.import_export_outlined,
-                                          size: 30,
+                              : !syncOffered
+                                  ? const SizedBox.shrink()
+                                  : HelpTip(
+                                      helpKey: 'trip.synchronise',
+                                      child: TextButton(
+                                        onPressed: () async =>
+                                            synchroniseTrip(),
+                                        child: Column(
+                                          children: [
+                                            Icon(
+                                              Icons.import_export_outlined,
+                                              size: 30,
+                                            ),
+                                            Text(
+                                              'Synchronise Trip',
+                                              style: labelStyle(
+                                                context: context,
+                                                color: Colors.black,
+                                                size: 3,
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                        Text(
-                                          'Synchronise Trip',
-                                          style: labelStyle(
-                                            context: context,
-                                            color: Colors.black,
-                                            size: 3,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  )),
+                                      )),
                         ),
                       ),
                       Expanded(
@@ -600,7 +601,7 @@ class _MyTripTileState extends State<MyTripTile> {
         drawerItems: [
           ImportExport(
             tripItem: widget.myTripItem,
-            onClose: () => MapService().baseShellController?.refillSideDrawer(),
+            onClose: () => MapService().sideDrawerController?.restore(),
           ),
         ],
       );

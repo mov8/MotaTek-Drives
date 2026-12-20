@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 
 import '/helpers/helpers.dart';
 import 'package:flutter/foundation.dart';
@@ -14,6 +14,7 @@ import '/constants.dart';
 import 'package:flutter/material.dart' hide Route;
 import 'package:universal_io/io.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '/services/settings_sync.dart';
 
 /// https://api.flutter.dev/flutter/material/Icons-class.html  get the icon codepoint from here
 /// https://api.flutter.dev/flutter/material/Icons/add_road-constant.html eeaf
@@ -188,9 +189,6 @@ int getIconIndex({required int iconIndex, int fallback = 0}) {
   return iconIndex;
 }
 
-const List<String> manufacturers = ['Triumph', 'MG', 'Reliant'];
-const List<String> models = ['TR2', 'TR3', 'TR5', 'TR6', 'TR7', 'Stag'];
-
 Map<Color, String> uiColours = {
   Colors.white: 'white',
   const Color.fromARGB(255, 28, 77, 30): 'olive',
@@ -253,7 +251,6 @@ class Setup {
   bool verifyDriven = false;
   bool serverUp = false;
   bool hasLoggedIn = false;
-  bool loggingIn = false;
   bool hasRefreshedShop = false;
   bool hasRefreshedTrips = false;
   bool dark = false;
@@ -263,6 +260,14 @@ class Setup {
   bool avoidBroads = false;
   bool avoidTollRoads = false;
   bool avoidFerries = false;
+
+  /// How much Auto-route favours each sort of place, -2 (less) to 2 (more),
+  /// when a request doesn't say what to see
+  int likeHistoric = 0;
+  int likeMuseums = 0;
+  int likeNature = 0;
+  int likeViews = 0;
+  int likeChurches = 0;
   bool osmPubs = false;
   bool osmRestaurants = false;
   bool osmFuel = false;
@@ -335,8 +340,6 @@ class Setup {
             name: 'error');
       }
     }
-    lastPosition = await getPosition();
-
     try {
       jwt = await _storage.read(key: 'jwt') ?? '';
       if (jwt.isNotEmpty) {
@@ -355,16 +358,29 @@ class Setup {
           await _storage.write(key: 'jwt', value: jwt);
         }
         MapService().persistentAppBarController?.update('');
+        MapService().webAppBarController?.update();
       }
       UserRepository userRepository = UserRepository();
       await userRepository.getSetup();
-      user = await userRepository.getUser() ?? user;
+      await syncSettings(); // the account's, which the other devices share
+      final User? saved = await userRepository.getUser();
+      // not over one being typed in - the beta's Register screen can be
+      // showing already
+      if (saved != null && user.email.isEmpty) user = saved;
     } catch (e) {
       developer.log('Error Setup() loaded() retrieving jwt: ${e.toString()}',
           name: 'error');
     }
 
-    /// Have to add the get setup data from the api.
+    // Last, as it can take a while - and with location turned off it fails,
+    // which mustn't stop anything above (it was first: no fresh token, user or
+    // settings until a position came, and none at all if it failed)
+    try {
+      lastPosition = await getPosition();
+    } catch (e) {
+      developer.log('Setup() loaded() no position: ${e.toString()}',
+          name: 'error');
+    }
 
     return jwt.isEmpty;
   }
@@ -393,6 +409,11 @@ class Setup {
     avoidBroads = map['avoidBroads'] ?? avoidBroads;
     avoidTollRoads = map['avoidTollRoads'] ?? avoidTollRoads;
     avoidFerries = map['avoidFerries'] ?? avoidFerries;
+    likeHistoric = map['likeHistoric'] ?? likeHistoric;
+    likeMuseums = map['likeMuseums'] ?? likeMuseums;
+    likeNature = map['likeNature'] ?? likeNature;
+    likeViews = map['likeViews'] ?? likeViews;
+    likeChurches = map['likeChurches'] ?? likeChurches;
     osmPubs = map['osmPubs'] ?? osmPubs;
     osmRestaurants = map['osmRestaurants'] ?? osmRestaurants;
     osmFuel = map['osmFuel'] ?? osmFuel;
@@ -422,6 +443,11 @@ class Setup {
       'avoidBroads': avoidBroads,
       'avoidTollRoads': avoidTollRoads,
       'avoidFerries': avoidFerries,
+      'likeHistoric': likeHistoric,
+      'likeMuseums': likeMuseums,
+      'likeNature': likeNature,
+      'likeViews': likeViews,
+      'likeChurches': likeChurches,
       'osmPubs': osmPubs,
       'osmRestaurants': osmRestaurants,
       'osmFuel': osmFuel,
@@ -705,7 +731,9 @@ class Group {
       this.ownerEmail = '',
       this.memberCount = 0})
       : created = created ?? DateTime.now(),
-        _members = List.from(members);
+        _members = List.from(members) {
+    _byName();
+  }
 
   set groupName(String value) => name = value;
 
@@ -775,8 +803,15 @@ class Group {
     return members;
   }
 
+  /// The members in the order of their names - there may be quite a few
+  void _byName() => _members.sort((a, b) => '${a.forename} ${a.surname}'
+      .trim()
+      .toLowerCase()
+      .compareTo('${b.forename} ${b.surname}'.trim().toLowerCase()));
+
   void addMember(GroupMember member) {
     _members.add(member);
+    _byName();
     memberCount = _members.length;
   }
 
@@ -791,6 +826,7 @@ class Group {
 
   void setGroupMembers(List<GroupMember> members) {
     _members = members;
+    _byName();
     memberCount = _members.length;
   }
 }
@@ -808,6 +844,9 @@ class GroupMember {
   String isEdited = 'false';
   bool selected = false;
   int index = 0;
+
+  /// Added to a group not yet saved - saving it sends their invitation
+  bool toInvite = false;
   GroupMember(
       {required this.forename,
       required this.surname,
@@ -1233,16 +1272,18 @@ class Maneuver {
     Map<String, dynamic> pos =
         jsonDecode(map["location"]) ?? {'lat': 0, 'long': 0};
     return Maneuver(
-      id: map["id"] ?? -1,
+      // numbers as the API wrote them - a whole one is an int, which a
+      // double wouldn't take (a published trip then couldn't be loaded)
+      id: ((map["id"] ?? -1) as num).toInt(),
       roadFrom: map["road_from"] ?? " ",
       roadTo: map["road_to"] ?? " ",
-      exit: map["exit"] ?? 1,
-      bearingBefore: map["bearing_before"] ?? 0,
-      bearingAfter: map["bearing_after"] ?? 0,
+      exit: ((map["exit"] ?? 1) as num).toInt(),
+      bearingBefore: ((map["bearing_before"] ?? 0) as num).toInt(),
+      bearingAfter: ((map["bearing_after"] ?? 0) as num).toInt(),
       point: Point((pos["long"] ?? 0), (pos["lat"] ?? 0)),
       modifier: map["modifier"] ?? " ",
       type: map["type"] ?? " ",
-      distance: map["distance"] ?? 0,
+      distance: ((map["distance"] ?? 0) as num).toDouble(),
     );
   }
 
@@ -1508,8 +1549,8 @@ class HomeItem {
           markdown: map['markdown'] ?? '',
           style: decodeItemStyle(map['style']),
           images: images,
-          added: dateFormatDoc.format(
-              DateTime.tryParse(map['added'] ?? '') ?? DateTime.now()),
+          added: dateFormatDoc
+              .format(DateTime.tryParse(map['added'] ?? '') ?? DateTime.now()),
           author: map['author'] ?? '',
           score: map['score'] ?? 5);
       return homeItem;
@@ -1575,8 +1616,8 @@ class ShopItem {
           markdown: map['markdown'] ?? '',
           style: decodeItemStyle(map['style']),
           images: images,
-          added: dateFormatDoc.format(
-              DateTime.tryParse(map['added'] ?? '') ?? DateTime.now()),
+          added: dateFormatDoc
+              .format(DateTime.tryParse(map['added'] ?? '') ?? DateTime.now()),
           author: map['author'] ?? '',
           score: map['score'] ?? 5);
       return shopItem;
@@ -1804,6 +1845,10 @@ class TripItem {
         published: true, //
         added: map['published'] ?? '',
         score: unratedStars(map['rated'], map['rating']),
+        rating: (map['rated'] ?? 0) == 0
+            ? 0
+            : ((map['rating_value'] ?? map['average_rating'] ?? 0) as num)
+                .toDouble(),
         distance: (map['distance'] ?? 0).toDouble(),
         pointsOfInterestCount: map['points_of_interest'] ?? 0,
         closest: 0, // has to be calculated
@@ -1950,23 +1995,22 @@ class Message {
       read: (map['is_read'] ?? 0) == 1,
       userTargetId: map['target_id'] ?? '',
       groupTargetId: map['group_target_id'] ?? '',
-      dated: map['received'] ?? '',
+      dated: _when(map['received'] ?? ''),
       received: DateTime.now(),
     );
   }
 
-  factory Message.fromSocketMap(Map<String, dynamic> map) {
-    String email = map['email'] ?? '';
-    return Message(
-      id: '',
-      sender: map['sender'] ?? 'unknown sender',
-      message: map['message'] ?? 'test',
-      email: email,
-      sent: email == Setup().user.email ? true : false,
-      dated: DateFormat("dd MMM yy HH:mm").format(DateTime.now()),
-      received: DateTime.now(),
-      read: false,
-    );
+  /// The API's "Sat, 28 Nov 2026 14:43:58 GMT" as the phone's own time,
+  /// "28 Nov 26 14:43"
+  static String _when(String sent) {
+    try {
+      DateTime time = DateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", 'en_US')
+          .parseUtc(sent)
+          .toLocal();
+      return DateFormat('dd MMM yy HH:mm').format(time);
+    } on FormatException {
+      return sent;
+    }
   }
 }
 

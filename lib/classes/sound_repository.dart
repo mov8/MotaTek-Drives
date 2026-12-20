@@ -1,4 +1,4 @@
-import 'dart:developer' as developer;
+import '/helpers/log.dart' as developer;
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';

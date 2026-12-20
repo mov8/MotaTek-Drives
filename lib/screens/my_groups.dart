@@ -40,6 +40,7 @@ class _MyGroupsFormState extends State<MyGroupsForm> {
   Widget build(BuildContext context) {
     if (kIsWeb) {
       return ScreensAppBarBottom(
+        heading: 'Groups to which I belong',
         prompt: prompt,
         textColor: DrivesColours.current.ink,
         content: FutureBuilder<bool>(
@@ -144,65 +145,60 @@ class _MyGroupsFormState extends State<MyGroupsForm> {
       widget = Column(crossAxisAlignment: CrossAxisAlignment.center, children: [
         //
         for (int idx = 0; idx < groups.length; idx++) ...[
-          Padding(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 10.0, vertical: 5.0),
-            child: Dismissible(
-              key: UniqueKey(),
-              direction: DismissDirection.endToStart,
-              background: Container(color: DrivesColours.current.neutral),
-              onDismissed: (direction) {
-                if (direction == DismissDirection.endToStart) {
-                  _dismissed.add(Group(id: groups[idx].id, name: ''));
-                  _changed = true;
-                  setState(() => groups.removeAt(idx));
-                }
-              },
-              child: Card(
-                elevation: 5,
-                child: ListTile(
-                  title: Text(
-                    groups[idx].name,
-                    style: const TextStyle(
-                      color: Colors.black,
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                    ),
+          Dismissible(
+            key: UniqueKey(),
+            direction: DismissDirection.endToStart,
+            background: Container(color: DrivesColours.current.neutral),
+            onDismissed: (direction) {
+              if (direction == DismissDirection.endToStart) {
+                _dismissed.add(Group(id: groups[idx].id, name: ''));
+                _changed = true;
+                setState(() => groups.removeAt(idx));
+              }
+            },
+            child: Card(
+              child: ListTile(
+                title: Text(
+                  groups[idx].name,
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
                   ),
-                  subtitle: Column(children: [
-                    Row(children: [
-                      Expanded(
-                        flex: 1,
-                        child: Text(
-                          'Organiser: ${groups[idx].ownerForename} ${groups[idx].ownerSurname}',
-                          style: TextStyle(
-                              fontSize: 18, fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ]),
-                    Row(children: [
-                      Expanded(
-                        flex: 1,
-                        child: Text('email: ${groups[idx].ownerEmail}'),
-                      ),
-                    ]),
-                    Row(children: [
-                      Expanded(
-                        flex: 1,
-                        child: Text('tel: ${groups[idx].ownerPhone}'),
-                      ),
-                    ]),
-                    Row(children: [
-                      Expanded(
-                        flex: 1,
-                        child: Text(
-                          'Members: ${groups[idx].memberCount}',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                      ),
-                    ])
-                  ]),
                 ),
+                subtitle: Column(children: [
+                  Row(children: [
+                    Expanded(
+                      flex: 1,
+                      child: Text(
+                        'Organiser: ${groups[idx].ownerForename} ${groups[idx].ownerSurname}',
+                        style: TextStyle(
+                            fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ]),
+                  Row(children: [
+                    Expanded(
+                      flex: 1,
+                      child: Text('email: ${groups[idx].ownerEmail}'),
+                    ),
+                  ]),
+                  Row(children: [
+                    Expanded(
+                      flex: 1,
+                      child: Text('tel: ${groups[idx].ownerPhone}'),
+                    ),
+                  ]),
+                  Row(children: [
+                    Expanded(
+                      flex: 1,
+                      child: Text(
+                        'Members: ${groups[idx].memberCount}',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ])
+                ]),
               ),
             ),
           ),

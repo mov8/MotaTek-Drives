@@ -22,6 +22,21 @@ Future<bool> supported() async {
   }
 }
 
+@JS('drivesPush.permission')
+external JSString _permission();
+
+Future<String> _allowed() async =>
+    await supported() ? _permission().toDart : '';
+
+/// Only where the browser already allows them - it only asks on a click
+Future<bool> turnOnByItself() async => await _allowed() == 'granted';
+
+/// The browser hasn't been asked yet
+Future<bool> needsAClick() async => await _allowed() == 'default';
+
+/// (A browser shows its notification whether or not Drives is on screen)
+Future<void> listen(void Function(String text) handle) async {}
+
 Future<String?> current() async {
   if (!await supported()) return null;
   return (await _current().toDart)?.toDart;

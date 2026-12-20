@@ -1,6 +1,9 @@
+import '/classes/push_to_talk.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 import '/classes/classes.dart';
+import '/constants.dart';
 import '/models/other_models.dart';
 import '/services/services.dart';
 import '/tiles/tiles.dart';
@@ -15,6 +18,9 @@ import '/tiles/tiles.dart';
 /// a great road just ended), or the trip's details ([openHeader]) when a
 /// save needs them. The open tile gets [openKey], so the drawer can scroll
 /// to it, and the controller, so the keyboard can be dismissed.
+///
+/// Under the details of a trip Auto-route suggested, until it's saved: the way
+/// back to it, for another route.
 List<Widget> tripPlanTiles({
   int openPointOfInterest = -1,
   bool openHeader = false,
@@ -28,19 +34,30 @@ List<Widget> tripPlanTiles({
 }) {
   CurrentTripItem trip = CurrentTripItem();
   List<Widget> tiles = [
-    Padding(
+    KeyedSubtree(
       key: openHeader ? openKey : const Key('th1'),
-      padding: const EdgeInsets.all(5),
-      child: TripHeaderTile(
-        // A new tile when it opens - expanded only takes effect then
-        key: Key('tht_$openHeader'),
-        index: 0,
-        controller: headerController,
-        tripItem: trip,
-        expanded: openHeader,
-        appState: trip.appState,
-        onUpdate: onHeaderUpdate,
-      ),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        TripHeaderTile(
+          // A new tile when it opens - expanded only takes effect then
+          key: Key('tht_${openHeader}_${trip.readOnly}'),
+          index: 0,
+          controller: headerController,
+          tripItem: trip,
+          expanded: openHeader,
+          appState: trip.appState,
+          onUpdate: onHeaderUpdate,
+        ),
+        // part of the first item, so the points of interest keep their places
+        if (trip.aiSuggestion && PlannerService().status == PlannerStatus.done)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: FilledButton.tonalIcon(
+              icon: const Icon(Icons.auto_awesome),
+              label: const Text('Back to Auto-route - try another'),
+              onPressed: _showPlanner,
+            ),
+          ),
+      ]),
     ),
   ];
   int listIndex = 1;
@@ -49,11 +66,12 @@ List<Widget> tripPlanTiles({
     if ([12, 14, 17, 18].contains(trip.pointsOfInterest[i].type)) continue;
     bool open = i == openPointOfInterest;
     tiles.add(
-      Padding(
+      KeyedSubtree(
         key: open ? openKey : Key('poi$i'),
-        padding: const EdgeInsets.all(5),
         child: PointOfInterestTile(
-          key: Key('poit_${i}_$open'),
+          // a new tile when it can be changed, or no longer can
+          key: Key('poit_${i}_${open}_${trip.readOnly}'),
+          canEdit: !trip.readOnly,
           index: i,
           listIndex: listIndex++,
           expanded: open,
@@ -70,6 +88,18 @@ List<Widget> tripPlanTiles({
   return tiles;
 }
 
+void _showPlanner() {
+  if (kIsWeb) {
+    MapService()
+        .sideDrawerController
+        ?.setContent(content: BottomDrawerItems.planner);
+  } else {
+    MapService()
+        .bottomDrawerController
+        ?.setContent(content: BottomDrawerItems.planner, open: true);
+  }
+}
+
 /// Where [tripPlanTiles] puts a point of interest's tile in the list
 int tripPlanTileIndex(int pointOfInterest) {
   int index = 1; // after the trip's details
@@ -80,15 +110,17 @@ int tripPlanTileIndex(int pointOfInterest) {
   return index;
 }
 
-/// A group drive's other participants - who has joined, their car - the
-/// same in both drawers. Tapping one shows their car on the map.
+/// A group drive's drawer, the same in both: first the messages and the
+/// walkie-talkie to everyone, then the other participants - who has joined,
+/// their car. Tapping one shows their car on the map.
 List<Widget> groupTiles() {
   List<Follower> followers = CurrentTripItem().followers;
   return [
+    if (GroupDriveService().active) const GroupControls(key: Key('gdc')),
     for (int i = 0; i < followers.length; i++)
-      Padding(
+      Card(
         key: Key('gdf$i'),
-        padding: const EdgeInsets.all(5),
+        clipBehavior: Clip.antiAlias,
         child: FollowerTile(
           follower: followers[i],
           index: i,
@@ -109,20 +141,31 @@ void _showFollower(int index) {
   MapService().showInView(LatLng(position[1], position[0]));
 }
 
-/// A group drive's messages, oldest first, then the predefined messages
-/// and the box to write one in
+/// A group drive's messages, the latest first - they're sent from the Group
+/// drawer (GroupMessageMenu)
 List<Widget> tripMessageTiles() {
-  GroupDriveService().unread = 0;
+  // (not now: this is built, and the Messages chip's badge listens)
+  Future.microtask(() => GroupDriveService().unread = 0);
   List<TripMessage> messages = CurrentTripItem().tripMessages;
   return [
-    for (int i = 0; i < messages.length; i++)
-      TripMessageTile(
-        key: Key('gdm$i'),
-        index: i,
-        message: messages[i],
-        onEdit: (_) {},
-        onSelect: (_) {},
+    if (messages.isEmpty)
+      const Card(
+        key: Key('gdm-none'),
+        child: ListTile(
+          title: Text('No messages yet'),
+          subtitle: Text('Send one with Message in the Group drawer.'),
+        ),
       ),
-    const TripMessageComposer(key: Key('gdmc')),
+    for (int i = messages.length - 1; i >= 0; i--)
+      Card(
+        key: Key('gdm$i'),
+        clipBehavior: Clip.antiAlias,
+        child: TripMessageTile(
+          index: i,
+          message: messages[i],
+          onEdit: (_) {},
+          onSelect: (_) {},
+        ),
+      ),
   ];
 }
